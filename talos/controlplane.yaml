@@ -6,6 +6,7 @@ machine:
   nodeLabels:
     node-role.cloudos.io/controller: "true"
     node-role.cloudos.io/network-gw: "true"
+    kube-ovn/role: master
   install:
     diskSelector:
       size: ">= 20GB"
@@ -48,6 +49,13 @@ machine:
           - bind
           - rshared
           - rw
+      - destination: /opt/ovs-config
+        type: bind
+        source: /var/lib/ovs-config
+        options:
+          - bind
+          - rshared
+          - rw
       - destination: /etc/cni/net.d
         type: bind
         source: /etc/cni/net.d
@@ -79,8 +87,11 @@ cluster:
     serviceSubnets:
       - 10.96.0.0/12
   extraManifests:
+    - https://raw.githubusercontent.com/ark-cloud-repo/ark-os-image/main/talos/cni-bootstrap.yaml
     - https://github.com/fluxcd/flux2/releases/download/v2.5.1/install.yaml
     - https://raw.githubusercontent.com/ark-cloud-repo/ark-control-plane/main/deploy/k8s/rbac.yaml
+    - https://github.com/kubevirt/kubevirt/releases/download/v1.4.0/kubevirt-operator.yaml
+    - https://github.com/kubevirt/containerized-data-importer/releases/download/v1.61.0/cdi-operator.yaml
   inlineManifests:
     - name: ark-namespaces
       contents: |

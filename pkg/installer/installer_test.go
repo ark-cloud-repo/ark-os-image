@@ -74,6 +74,22 @@ func TestCreateModeGeneratesInitConfigWithHashedSecrets(t *testing.T) {
 	if img, _ := installMap["image"].(string); img != TalosInstallerImage {
 		t.Fatalf("machine.install.image = %q, want %q", img, TalosInstallerImage)
 	}
+	nodeLabels, _ := machine["nodeLabels"].(map[string]any)
+	if roleLabel, _ := nodeLabels["kube-ovn/role"].(string); roleLabel != "master" {
+		t.Fatalf("machine.nodeLabels[kube-ovn/role] = %q, want master", roleLabel)
+	}
+	kubeletMap, _ := machine["kubelet"].(map[string]any)
+	extraMounts, _ := kubeletMap["extraMounts"].([]any)
+	foundOVSConfig := false
+	for _, em := range extraMounts {
+		m, _ := em.(map[string]any)
+		if m["destination"] == "/opt/ovs-config" && m["source"] == "/var/lib/ovs-config" {
+			foundOVSConfig = true
+		}
+	}
+	if !foundOVSConfig {
+		t.Fatalf("expected /var/lib/ovs-config -> /opt/ovs-config extraMount")
+	}
 
 	cluster, _ := doc["cluster"].(map[string]any)
 	if allow, _ := cluster["allowSchedulingOnControlPlanes"].(bool); !allow {

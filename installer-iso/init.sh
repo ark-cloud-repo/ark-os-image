@@ -71,7 +71,7 @@ done
 
 printf '\033[2J\033[H'
 printf '\033[1;36m============================================================\033[0m\n'
-printf '\033[1;36m   Ark Cloud OS v0.2.0 Live Installer (Talos v1.9.5)        \033[0m\n'
+printf '\033[1;36m   Ark Cloud OS v0.2.1 Live Installer (Talos v1.9.5)        \033[0m\n'
 printf '\033[1;36m============================================================\033[0m\n'
 
 if [ ! -f /mnt/iso/ark/nocloud-amd64.raw.xz ]; then

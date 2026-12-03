@@ -5,3 +5,5 @@ resources:
   - adapters/local-path
   - adapters/longhorn
   - adapters/rook-ceph
+  - adapters/csi-driver-nfs
+  - adapters/democratic-csi

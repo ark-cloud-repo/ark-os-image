@@ -1,3 +1,17 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: ark-state-git
+  namespace: flux-system
+spec:
+  interval: 24h
+  url: https://ark-control-plane.ark-system.svc.cluster.local:8443/internal/git/state.git
+  insecure: true
+  ref:
+    branch: main
+  secretRef:
+    name: ark-git-internal-token
+---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:

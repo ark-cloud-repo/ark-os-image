@@ -127,6 +127,7 @@ func ValidateTalosConfigs(repoRoot string) error {
 		"/etc/openvswitch",
 		"/var/run/openvswitch",
 		"/var/log/openvswitch",
+		"/opt/ovs-config",
 		"/etc/cni/net.d",
 	}
 	expectedLabels := map[string][]string{
@@ -169,18 +170,22 @@ func ValidateTalosConfigs(repoRoot string) error {
 		}
 
 		mounts := nestedSlice(doc, "machine", "kubelet", "extraMounts")
-		mountSet := make(map[string]bool)
+		mountSet := make(map[string]string)
 		for _, item := range mounts {
 			if m, ok := item.(map[string]any); ok {
 				if dst, ok := m["destination"].(string); ok {
-					mountSet[dst] = true
+					src, _ := m["source"].(string)
+					mountSet[dst] = src
 				}
 			}
 		}
 		for _, req := range requiredMounts {
-			if !mountSet[req] {
+			if _, ok := mountSet[req]; !ok {
 				return fmt.Errorf("%s: missing kubelet extraMount %s", rel, req)
 			}
+		}
+		if mountSet["/opt/ovs-config"] != "/var/lib/ovs-config" {
+			return fmt.Errorf("%s: /opt/ovs-config mount source = %q, want /var/lib/ovs-config", rel, mountSet["/opt/ovs-config"])
 		}
 
 		nodeLabels := nestedMap(doc, "machine", "nodeLabels")
@@ -363,7 +368,7 @@ func ValidateBootstrapDAG(repoRoot string) error {
 		checkRefs []string
 	}{
 		{name: "ark-stage-0-cni", dep: "", checkRefs: []string{"kube-ovn-controller", "ovs-ovn"}},
-		{name: "ark-stage-1-csi-git", dep: "ark-stage-0-cni", checkRefs: []string{"local-path-provisioner", "ark-git-seed"}},
+		{name: "ark-stage-1-csi-git", dep: "ark-stage-0-cni", checkRefs: []string{"local-path-provisioner"}},
 		{name: "ark-stage-2-kubevirt", dep: "ark-stage-1-csi-git", checkRefs: []string{"virt-operator", "virt-handler", "cdi-operator"}},
 		{name: "ark-stage-3-ark-core", dep: "ark-stage-2-kubevirt", checkRefs: []string{"ark-control-plane", "ark-web-console"}},
 	}

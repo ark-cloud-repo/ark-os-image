@@ -165,6 +165,7 @@ func patchCreateMachineConfig(doc map[string]any, cfg InstallerConfig, secrets C
 			bindMountSrc("/var/lib/openvswitch/etc", "/etc/openvswitch"),
 			bindMount("/var/run/openvswitch"),
 			bindMount("/var/log/openvswitch"),
+			bindMountSrc("/var/lib/ovs-config", "/opt/ovs-config"),
 			bindMount("/etc/cni/net.d"),
 		},
 	}
@@ -198,8 +199,11 @@ func patchCreateMachineConfig(doc map[string]any, cfg InstallerConfig, secrets C
 		"serviceSubnets": []string{"10.96.0.0/12"},
 	}
 	cluster["extraManifests"] = []string{
+		"https://raw.githubusercontent.com/ark-cloud-repo/ark-os-image/main/talos/cni-bootstrap.yaml",
 		"https://github.com/fluxcd/flux2/releases/download/v2.5.1/install.yaml",
 		"https://raw.githubusercontent.com/ark-cloud-repo/ark-control-plane/main/deploy/k8s/rbac.yaml",
+		"https://github.com/kubevirt/kubevirt/releases/download/v1.4.0/kubevirt-operator.yaml",
+		"https://github.com/kubevirt/containerized-data-importer/releases/download/v1.61.0/cdi-operator.yaml",
 	}
 
 	inlines := buildInlineManifests(secrets)
@@ -218,9 +222,10 @@ func patchCreateMachineConfig(doc map[string]any, cfg InstallerConfig, secrets C
 
 func buildNodeLabels(cfg InstallerConfig) map[string]string {
 	labels := map[string]string{
-		"node-role.cloudos.io/controller":      "true",
-		"node-role.cloudos.io/network-gw":      "true",
-		"ark.cloudos.io/storage-profile":       cfg.StorageProfile,
+		"node-role.cloudos.io/controller": "true",
+		"node-role.cloudos.io/network-gw": "true",
+		"kube-ovn/role":                   "master",
+		"ark.cloudos.io/storage-profile":  cfg.StorageProfile,
 	}
 	if cfg.Role == "all-in-one" {
 		labels["node-role.cloudos.io/compute"] = "true"

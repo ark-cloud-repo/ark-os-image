@@ -34,56 +34,63 @@ spec:
         address: docker.io/kubeovn
     replicaCount: 1
     networking:
-      ENABLE_SSL: true
-      ENABLE_MIRROR: false
-      HW_OFFLOAD: false
+      ENABLE_SSL: false
       POD_NIC_TYPE: veth-pair
       NETWORK_TYPE: geneve
+    ipv4:
+      POD_CIDR: "10.244.0.0/16"
+      POD_GATEWAY: "10.244.0.1"
+      SVC_CIDR: "10.96.0.0/12"
+    func:
+      HW_OFFLOAD: false
     debug:
       ENABLE_MIRROR: false
-    kube-ovn-controller:
-      replicas: 1
-      resources:
-        requests:
-          cpu: 50m
-          memory: 64Mi
-        limits:
-          cpu: 500m
-          memory: 256Mi
-    kube-ovn-cni:
-      resources:
-        requests:
-          cpu: 25m
-          memory: 64Mi
-        limits:
-          cpu: 250m
-          memory: 128Mi
-    kube-ovn-pinger:
-      resources:
-        requests:
-          cpu: 10m
-          memory: 32Mi
-        limits:
-          cpu: 100m
-          memory: 64Mi
-    ovn-central:
-      replicas: 1
-      resources:
-        requests:
-          cpu: 50m
-          memory: 64Mi
-        limits:
-          cpu: 500m
-          memory: 256Mi
-    ovs-ovn:
-      resources:
-        requests:
-          cpu: 50m
-          memory: 64Mi
-        limits:
-          cpu: 500m
-          memory: 256Mi
+    cni_conf:
+      CNI_CONF_DIR: /etc/cni/net.d
+      MOUNT_LOCAL_BIN_DIR: false
     OPENVSWITCH_DIR: /var/lib/openvswitch/etc
-    OVS_DIR: /var/run/openvswitch
-    LOG_DIR: /var/log/openvswitch
-    CNI_CONFIG_DIR: /etc/cni/net.d
+    OVN_DIR: /var/lib/ovn
+    OVN_IPSEC_KEY_DIR: /var/lib/ovs_ipsec_keys
+    DISABLE_MODULES_MANAGEMENT: true
+    kube-ovn-controller:
+      requests:
+        cpu: 25m
+        memory: 48Mi
+      limits:
+        cpu: 250m
+        memory: 192Mi
+    kube-ovn-cni:
+      requests:
+        cpu: 15m
+        memory: 32Mi
+      limits:
+        cpu: 150m
+        memory: 96Mi
+    kube-ovn-pinger:
+      requests:
+        cpu: 10m
+        memory: 16Mi
+      limits:
+        cpu: 100m
+        memory: 48Mi
+    kube-ovn-monitor:
+      requests:
+        cpu: 10m
+        memory: 16Mi
+      limits:
+        cpu: 100m
+        memory: 48Mi
+    ovn-central:
+      requests:
+        cpu: 25m
+        memory: 48Mi
+      limits:
+        cpu: 250m
+        memory: 192Mi
+    ovs-ovn:
+      requests:
+        cpu: 25m
+        memory: 48Mi
+      limits:
+        cpu: 250m
+        memory: 192Mi

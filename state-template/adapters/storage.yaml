@@ -8,6 +8,8 @@ spec:
   standbyCSI:
     - longhorn
     - rook-ceph
+    - csi-driver-nfs
+    - democratic-csi
   adapters:
     local-path:
       enabled: true
@@ -24,3 +26,13 @@ spec:
       driver: rook-ceph.rbd.csi.ceph.com
       supportsRWX: false
       defaultPool: ceph-nvme-block
+    csi-driver-nfs:
+      enabled: false
+      driver: nfs.csi.k8s.io
+      supportsRWX: true
+      defaultPool: nfs-nas
+    democratic-csi:
+      enabled: false
+      driver: org.democratic-csi.iscsi
+      supportsRWX: false
+      defaultPool: iscsi-san

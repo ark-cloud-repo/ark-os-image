@@ -22,11 +22,3 @@ spec:
       kind: Deployment
       name: local-path-provisioner
       namespace: local-path-storage
-    - apiVersion: apps/v1
-      kind: Deployment
-      name: ark-git-seed
-      namespace: ark-system
-    - apiVersion: source.toolkit.fluxcd.io/v1
-      kind: GitRepository
-      name: ark-state-git
-      namespace: flux-system

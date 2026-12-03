@@ -48,6 +48,13 @@ machine:
           - bind
           - rshared
           - rw
+      - destination: /opt/ovs-config
+        type: bind
+        source: /var/lib/ovs-config
+        options:
+          - bind
+          - rshared
+          - rw
       - destination: /etc/cni/net.d
         type: bind
         source: /etc/cni/net.d

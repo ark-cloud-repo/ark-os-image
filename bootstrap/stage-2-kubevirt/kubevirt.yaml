@@ -10,6 +10,8 @@ metadata:
   namespace: kubevirt
 spec:
   certificateRotateStrategy: {}
+  infra:
+    replicas: 1
   configuration:
     evictionStrategy: LiveMigrate
     developerConfiguration:
