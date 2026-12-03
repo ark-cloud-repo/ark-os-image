@@ -63,22 +63,18 @@ echo "[2/6] Resolving Alpine ${ALPINE_BRANCH} release metadata..."
 LATEST_YAML="$(curl --fail --silent --show-error --retry 5 \
   "${ALPINE_MIRROR}/${ALPINE_BRANCH}/releases/x86_64/latest-releases.yaml")"
 
-ALPINE_VIRT_ISO="$(printf '%s\n' "$LATEST_YAML" | awk '
-  /^[[:space:]]*-/ { cur_file="" }
-  /^[[:space:]]*file:/ { cur_file=$2 }
-  /^[[:space:]]*flavor:[[:space:]]*alpine-virt/ { if (cur_file != "") { print cur_file; exit } }
-')"
 ALPINE_MINIROOTFS_TAR="$(printf '%s\n' "$LATEST_YAML" | awk '
-  /^[[:space:]]*-/ { cur_file="" }
-  /^[[:space:]]*file:/ { cur_file=$2 }
-  /^[[:space:]]*flavor:[[:space:]]*alpine-minirootfs/ { if (cur_file != "") { print cur_file; exit } }
+  /^[[:space:]]*-($|[[:space:]])/ { flavor=""; file="" }
+  /^[[:space:]]*flavor:/ { flavor=$2 }
+  /^[[:space:]]*file:/ { file=$2 }
+  flavor == "alpine-minirootfs" && file != "" { print file; exit }
 ')"
 
-if [[ -z "$ALPINE_VIRT_ISO" || -z "$ALPINE_MINIROOTFS_TAR" ]]; then
-  echo "error: failed to resolve alpine-virt / alpine-minirootfs from latest-releases.yaml" >&2
+if [[ -z "$ALPINE_MINIROOTFS_TAR" ]]; then
+  echo "error: failed to resolve alpine-minirootfs from latest-releases.yaml" >&2
   exit 1
 fi
-echo "Resolved Alpine release artifacts: ${ALPINE_VIRT_ISO} / ${ALPINE_MINIROOTFS_TAR}"
+echo "Resolved Alpine minirootfs: ${ALPINE_MINIROOTFS_TAR}"
 
 echo "[3/6] Bootstrapping Alpine rootfs with linux-virt, gptfdisk, dosfstools, xz..."
 curl --fail --location --silent --show-error --retry 5 \
