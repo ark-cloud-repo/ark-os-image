@@ -106,11 +106,13 @@ $SUDO "${WORK_DIR}/sbin/apk.static" \
   -X "${ALPINE_MIRROR}/${ALPINE_BRANCH}/main" \
   -X "${ALPINE_MIRROR}/${ALPINE_BRANCH}/community" \
   -U --allow-untrusted --root "${ROOTFS}" --initdb add \
-  alpine-base linux-virt gptfdisk dosfstools xz util-linux e2fsprogs
+  alpine-base linux-virt kmod gptfdisk dosfstools xz util-linux e2fsprogs
 
 for mod_dir in "${ROOTFS}/lib/modules/"*; do
-  if [[ -d "$mod_dir" ]] && command -v depmod >/dev/null 2>&1; then
-    $SUDO depmod -b "${ROOTFS}" "$(basename "$mod_dir")" || true
+  if [[ -d "$mod_dir" ]]; then
+    kver="$(basename "$mod_dir")"
+    $SUDO chroot "${ROOTFS}" /sbin/depmod -a "$kver"
+    test -s "${mod_dir}/modules.dep" || { echo "error: empty modules.dep for $kver" >&2; exit 1; }
   fi
 done
 

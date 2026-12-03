@@ -159,7 +159,7 @@ func RunInteractiveWizard(r io.Reader, w io.Writer, defaults InstallerConfig) (I
 		}
 	}
 
-	_, _ = fmt.Fprintln(w, "\n\033[1;32m--- Installation Summary ---\033[0m")
+	_, _ = fmt.Fprintln(w, "\n\033[1;35m--- Installation Summary ---\033[0m")
 	_, _ = fmt.Fprintf(w, "  Mode:            %s\n", cfg.Mode)
 	_, _ = fmt.Fprintf(w, "  Role:            %s\n", cfg.Role)
 	_, _ = fmt.Fprintf(w, "  Storage Profile: %s\n", cfg.StorageProfile)
