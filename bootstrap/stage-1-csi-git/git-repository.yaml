@@ -1,3 +1,15 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ark-state-git
+  namespace: ark-system
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+---
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: GitRepository
 metadata:
@@ -11,6 +23,19 @@ spec:
   secretRef:
     name: ark-git-internal-token
 ---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ark-control-plane
+  namespace: ark-system
+spec:
+  selector:
+    ark.cloudos.io/git-server: "true"
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -20,6 +45,8 @@ metadata:
     app: ark-git-seed
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: ark-git-seed
@@ -27,19 +54,28 @@ spec:
     metadata:
       labels:
         app: ark-git-seed
+        ark.cloudos.io/git-server: "true"
     spec:
       containers:
         - name: git-seed
           image: ghcr.io/ark-cloud-os/ark-control-plane:latest
           args:
-            - --seed-only
+            - --mode=standalone
+            - --addr=:8080
+            - --data-dir=/var/lib/ark
           ports:
             - containerPort: 8080
-              name: git-http
+              name: http
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 5
           volumeMounts:
             - name: state-git
-              mountPath: /var/lib/ark/state.git
+              mountPath: /var/lib/ark
       volumes:
         - name: state-git
           persistentVolumeClaim:
-            claimName: ark-state-git-pvc
+            claimName: ark-state-git

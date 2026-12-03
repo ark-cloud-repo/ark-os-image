@@ -7,6 +7,8 @@ metadata:
     app: ark-control-plane
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: ark-control-plane
@@ -14,26 +16,37 @@ spec:
     metadata:
       labels:
         app: ark-control-plane
+        ark.cloudos.io/git-server: "true"
     spec:
+      serviceAccountName: ark-control-plane
       nodeSelector:
         node-role.cloudos.io/controller: "true"
       containers:
         - name: ark-control-plane
           image: ghcr.io/ark-cloud-os/ark-control-plane:latest
+          args:
+            - --mode=kubernetes
+            - --addr=:8080
+            - --data-dir=/var/lib/ark
+            - --namespace=ark-system
+            - --lease-name=ark-gitengine-lock
+            - --flux-webhook-url=http://notification-controller.flux-system.svc.cluster.local./hook/ark-tenant-webhook
           ports:
             - containerPort: 8080
               name: http
-          env:
-            - name: ARK_STATE_GIT_DIR
-              value: /var/lib/ark/state.git
-            - name: ARK_FLUX_WEBHOOK_URL
-              value: http://notification-controller.flux-system.svc.cluster.local./hook/ark-tenant-webhook
           readinessProbe:
             httpGet:
               path: /healthz
               port: http
             initialDelaySeconds: 5
             periodSeconds: 10
+          volumeMounts:
+            - name: state-git
+              mountPath: /var/lib/ark
+      volumes:
+        - name: state-git
+          persistentVolumeClaim:
+            claimName: ark-state-git
 ---
 apiVersion: v1
 kind: Service
@@ -42,7 +55,7 @@ metadata:
   namespace: ark-system
 spec:
   selector:
-    app: ark-control-plane
+    ark.cloudos.io/git-server: "true"
   ports:
     - name: http
       port: 8080
@@ -71,10 +84,10 @@ spec:
         - name: ark-web-console
           image: ghcr.io/ark-cloud-os/ark-web-console:latest
           ports:
-            - containerPort: 3000
+            - containerPort: 80
               name: http
           env:
-            - name: ARK_CONTROL_PLANE_URL
+            - name: ARK_CONTROL_PLANE_UPSTREAM
               value: http://ark-control-plane.ark-system.svc.cluster.local:8080
           readinessProbe:
             httpGet:
