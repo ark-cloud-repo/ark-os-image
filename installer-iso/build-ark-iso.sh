@@ -106,7 +106,7 @@ $SUDO "${WORK_DIR}/sbin/apk.static" \
   -X "${ALPINE_MIRROR}/${ALPINE_BRANCH}/main" \
   -X "${ALPINE_MIRROR}/${ALPINE_BRANCH}/community" \
   -U --allow-untrusted --root "${ROOTFS}" --initdb add \
-  alpine-base linux-virt kmod gptfdisk dosfstools xz util-linux e2fsprogs
+  alpine-base linux-virt kmod sgdisk dosfstools xz util-linux util-linux-misc parted e2fsprogs
 
 for mod_dir in "${ROOTFS}/lib/modules/"*; do
   if [[ -d "$mod_dir" ]]; then
@@ -134,6 +134,11 @@ curl --fail --location --silent --show-error --retry 5 --retry-delay 10 \
   "https://github.com/siderolabs/talos/releases/download/${TALOS_VERSION}/talosctl-linux-${ARCH}"
 $SUDO cp "${WORK_DIR}/talosctl" "${ROOTFS}/usr/local/bin/talosctl"
 $SUDO chmod 0755 "${ROOTFS}/usr/local/bin/talosctl"
+
+for req_bin in modprobe depmod sgdisk mkfs.vfat xz partx partprobe blockdev mount umount sync ark-installer talosctl; do
+  $SUDO chroot "${ROOTFS}" /bin/sh -c "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin command -v $req_bin >/dev/null 2>&1" \
+    || { echo "error: required live binary missing in rootfs: $req_bin" >&2; exit 1; }
+done
 
 $SUDO cp "${ROOT_DIR}/installer-iso/init.sh" "${ROOTFS}/init"
 $SUDO chmod 0755 "${ROOTFS}/init"
