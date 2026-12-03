@@ -13,6 +13,7 @@ spec:
   configuration:
     evictionStrategy: LiveMigrate
     developerConfiguration:
+      useEmulation: true
       featureGates:
         - LiveMigration
         - HotplugVolumes

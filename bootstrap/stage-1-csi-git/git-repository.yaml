@@ -1,14 +1,4 @@
 apiVersion: v1
-kind: Secret
-metadata:
-  name: ark-git-internal-token
-  namespace: flux-system
-type: Opaque
-stringData:
-  username: ark
-  password: ark-internal-bootstrap-token
----
-apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: ark-state-git
@@ -27,7 +17,8 @@ metadata:
   namespace: flux-system
 spec:
   interval: 24h
-  url: http://ark-control-plane.ark-system.svc.cluster.local:8080/internal/git/state.git
+  url: https://ark-control-plane.ark-system.svc.cluster.local:8443/internal/git/state.git
+  insecure: true
   ref:
     branch: main
   secretRef:
@@ -42,9 +33,9 @@ spec:
   selector:
     ark.cloudos.io/git-server: "true"
   ports:
-    - name: http
-      port: 8080
-      targetPort: http
+    - name: https
+      port: 8443
+      targetPort: https
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -71,17 +62,42 @@ spec:
           image: ghcr.io/ark-cloud-repo/ark-control-plane:latest
           args:
             - --mode=standalone
-            - --addr=:8080
+            - --addr=:8443
             - --data-dir=/var/lib/ark
+            - --tls-enabled=true
+            - --seed-demo=false
+          env:
+            - name: GOMEMLIMIT
+              value: 32MiB
+            - name: GOGC
+              value: "50"
+            - name: ARK_GIT_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: ark-git-internal-token
+                  key: username
+            - name: ARK_GIT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: ark-git-internal-token
+                  key: password
           ports:
-            - containerPort: 8080
-              name: http
+            - containerPort: 8443
+              name: https
           readinessProbe:
             httpGet:
               path: /healthz
-              port: http
+              port: https
+              scheme: HTTPS
             initialDelaySeconds: 3
             periodSeconds: 5
+          resources:
+            requests:
+              cpu: 15m
+              memory: 24Mi
+            limits:
+              cpu: 150m
+              memory: 64Mi
           volumeMounts:
             - name: state-git
               mountPath: /var/lib/ark

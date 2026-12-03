@@ -325,6 +325,8 @@ func ValidateBootstrapDAG(repoRoot string) error {
 			name, _ := meta["name"].(string)
 
 			switch {
+			case kind == "Secret":
+				return fmt.Errorf("%s (%s): hardcoded Secret not permitted in bootstrap Git repo", p, name)
 			case kind == "Kustomization" && strings.HasPrefix(apiVer, "kustomize.toolkit.fluxcd.io/"):
 				kustomizations[name] = doc
 			case kind == "Receiver" && strings.HasPrefix(apiVer, "notification.toolkit.fluxcd.io/"):
@@ -361,7 +363,7 @@ func ValidateBootstrapDAG(repoRoot string) error {
 		checkRefs []string
 	}{
 		{name: "ark-stage-0-cni", dep: "", checkRefs: []string{"kube-ovn-controller", "ovs-ovn"}},
-		{name: "ark-stage-1-csi-git", dep: "ark-stage-0-cni", checkRefs: []string{"longhorn-driver-deployer", "ark-git-seed"}},
+		{name: "ark-stage-1-csi-git", dep: "ark-stage-0-cni", checkRefs: []string{"local-path-provisioner", "ark-git-seed"}},
 		{name: "ark-stage-2-kubevirt", dep: "ark-stage-1-csi-git", checkRefs: []string{"virt-operator", "virt-handler", "cdi-operator"}},
 		{name: "ark-stage-3-ark-core", dep: "ark-stage-2-kubevirt", checkRefs: []string{"ark-control-plane", "ark-web-console"}},
 	}
@@ -393,7 +395,7 @@ func ValidateBootstrapDAG(repoRoot string) error {
 	if !ok {
 		return fmt.Errorf("missing Flux GitRepository ark-state-git")
 	}
-	expectedURL := "http://ark-control-plane.ark-system.svc.cluster.local:8080/internal/git/state.git"
+	expectedURL := "https://ark-control-plane.ark-system.svc.cluster.local:8443/internal/git/state.git"
 	if got := nestedString(stateRepo, "spec", "url"); got != expectedURL {
 		return fmt.Errorf("ark-state-git url = %q, want %q", got, expectedURL)
 	}
@@ -406,6 +408,9 @@ func ValidateBootstrapDAG(repoRoot string) error {
 	}
 	if evict := nestedString(kubevirtDoc, "spec", "configuration", "evictionStrategy"); evict != "LiveMigrate" {
 		return fmt.Errorf("KubeVirt spec.configuration.evictionStrategy = %q, want LiveMigrate", evict)
+	}
+	if useEmu, ok := nestedBool(kubevirtDoc, "spec", "configuration", "developerConfiguration", "useEmulation"); !ok || !useEmu {
+		return fmt.Errorf("KubeVirt spec.configuration.developerConfiguration.useEmulation must be true")
 	}
 
 	tenantsKS, ok := kustomizations["ark-tenants"]
@@ -467,8 +472,8 @@ func validateStateTemplate(repoRoot string) error {
 	if err != nil {
 		return err
 	}
-	if active := nestedString(storageDocs[0], "spec", "activeCSI"); active != "longhorn" {
-		return fmt.Errorf("storage.yaml spec.activeCSI = %q, want longhorn", active)
+	if active := nestedString(storageDocs[0], "spec", "activeCSI"); active != "local-path" {
+		return fmt.Errorf("storage.yaml spec.activeCSI = %q, want local-path", active)
 	}
 
 	pluginDocs, err := ParseYAMLDocuments(filepath.Join(repoRoot, "state-template", "plugins", "registry.yaml"))
@@ -487,13 +492,25 @@ func validateStateTemplate(repoRoot string) error {
 		return fmt.Errorf("plugins/registry.yaml unexpected plugin states: %+v", pluginStates)
 	}
 
-	vpcPath := filepath.Join(repoRoot, "state-template", "tenants", "prod-core", "vpc", "vpc-prod-core", "manifest.yaml")
-	if _, err := ParseYAMLDocuments(vpcPath); err != nil {
+	tenantsDir := filepath.Join(repoRoot, "state-template", "tenants")
+	var dummyManifests []string
+	if err := filepath.WalkDir(tenantsDir, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(p))
+		if ext == ".yaml" || ext == ".yml" {
+			dummyManifests = append(dummyManifests, p)
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
-	subnetPath := filepath.Join(repoRoot, "state-template", "tenants", "prod-core", "subnet", "subnet-prod-app", "manifest.yaml")
-	if _, err := ParseYAMLDocuments(subnetPath); err != nil {
-		return err
+	if len(dummyManifests) > 0 {
+		return fmt.Errorf("state-template/tenants must be empty on fresh cluster, found %v", dummyManifests)
 	}
 	return nil
 }

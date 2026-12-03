@@ -19,6 +19,7 @@ metadata:
   namespace: longhorn-system
 spec:
   interval: 24h
+  suspend: true
   chart:
     spec:
       chart: longhorn
@@ -28,9 +29,12 @@ spec:
         name: longhorn
         namespace: flux-system
   values:
+    longhornUI:
+      replicas: 0
     defaultSettings:
       defaultDataPath: /var/lib/longhorn
       createDefaultDiskLabeledNodes: true
+      guaranteedInstanceManagerCPU: 5
     persistence:
-      defaultClass: true
-      defaultClassReplicaCount: 2
+      defaultClass: false
+      defaultClassReplicaCount: 1

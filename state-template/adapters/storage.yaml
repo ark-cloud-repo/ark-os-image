@@ -4,12 +4,18 @@ metadata:
   name: storage-adapters
   namespace: ark-system
 spec:
-  activeCSI: longhorn
+  activeCSI: local-path
   standbyCSI:
+    - longhorn
     - rook-ceph
   adapters:
-    longhorn:
+    local-path:
       enabled: true
+      driver: rancher.io/local-path
+      supportsRWX: false
+      defaultPool: local-path
+    longhorn:
+      enabled: false
       driver: driver.longhorn.io
       supportsRWX: true
       defaultPool: longhorn-rwx

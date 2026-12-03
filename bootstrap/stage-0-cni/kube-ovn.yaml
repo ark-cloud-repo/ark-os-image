@@ -32,12 +32,57 @@ spec:
     global:
       registry:
         address: docker.io/kubeovn
+    replicaCount: 1
     networking:
       ENABLE_SSL: true
       ENABLE_MIRROR: false
       HW_OFFLOAD: false
       POD_NIC_TYPE: veth-pair
       NETWORK_TYPE: geneve
+    debug:
+      ENABLE_MIRROR: false
+    kube-ovn-controller:
+      replicas: 1
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 500m
+          memory: 256Mi
+    kube-ovn-cni:
+      resources:
+        requests:
+          cpu: 25m
+          memory: 64Mi
+        limits:
+          cpu: 250m
+          memory: 128Mi
+    kube-ovn-pinger:
+      resources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+        limits:
+          cpu: 100m
+          memory: 64Mi
+    ovn-central:
+      replicas: 1
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 500m
+          memory: 256Mi
+    ovs-ovn:
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 500m
+          memory: 256Mi
     OPENVSWITCH_DIR: /etc/openvswitch
     OVS_DIR: /var/run/openvswitch
     LOG_DIR: /var/log/openvswitch

@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Release tag version (e.g. v0.1.0)
+        description: Release tag version (e.g. v0.2.0)
         required: true
-        default: v0.1.0
+        default: v0.2.0
 
 permissions:
   contents: write
@@ -54,16 +54,16 @@ jobs:
         shell: bash
         run: |
           TAG="${{ inputs.version || github.ref_name }}"
-          if [[ "$TAG" == "main" ]]; then TAG="v0.1.0"; fi
+          if [[ "$TAG" == "main" ]]; then TAG="v0.2.0"; fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
-      - name: Install image factory tools
+      - name: Install image factory & live ISO tools
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-utils xz-utils jq curl
+          sudo apt-get install -y qemu-utils xz-utils jq curl grub-pc-bin grub-efi-amd64-bin xorriso mtools cpio dosfstools
 
-      - name: Build Talos ISO, Metal RAW, and Proxmox QCOW2
+      - name: Build Talos Factory Images & Ark Live TUI Installer ISO
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         working-directory: ark-os-image
         env:
@@ -71,10 +71,11 @@ jobs:
           TALOS_VERSION: v1.9.5
         run: |
           bash scripts/build-iso.sh all
+          bash installer-iso/build-ark-iso.sh
           ls -lh _out/
           cat _out/SHA256SUMS
 
-      - name: Publish GitHub Release with Talos Images
+      - name: Publish GitHub Release with Talos & Live Installer Images
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
@@ -91,11 +92,13 @@ jobs:
             - **System Extensions:** `iscsi-tools`, `qemu-guest-agent`, `util-linux-tools`, `intel-ucode`, `amd-ucode`
 
             ### Artifacts
+            - `ark-${{ steps.meta.outputs.tag }}-installer-amd64.iso` — Zero-`talosctl` Live TUI Installer ISO (BIOS/UEFI + Serial)
             - `ark-${{ steps.meta.outputs.tag }}-metal-amd64.iso` — Bare-metal / VM boot ISO
             - `ark-${{ steps.meta.outputs.tag }}-metal-amd64.raw.xz` — Compressed bare-metal disk image
             - `ark-${{ steps.meta.outputs.tag }}-nocloud-amd64.qcow2` — Proxmox / KVM QCOW2 image
             - `SHA256SUMS` & `SCHEMATIC_ID.txt`
           files: |
+            ark-os-image/_out/ark-*-installer-amd64.iso
             ark-os-image/_out/ark-*
             ark-os-image/_out/SCHEMATIC_ID.txt
             ark-os-image/_out/SHA256SUMS

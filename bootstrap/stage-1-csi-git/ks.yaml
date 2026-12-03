@@ -20,12 +20,8 @@ spec:
   healthChecks:
     - apiVersion: apps/v1
       kind: Deployment
-      name: longhorn-driver-deployer
-      namespace: longhorn-system
-    - apiVersion: apps/v1
-      kind: DaemonSet
-      name: longhorn-csi-plugin
-      namespace: longhorn-system
+      name: local-path-provisioner
+      namespace: local-path-storage
     - apiVersion: apps/v1
       kind: Deployment
       name: ark-git-seed

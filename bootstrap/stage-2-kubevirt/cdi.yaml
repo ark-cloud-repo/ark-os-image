@@ -11,7 +11,7 @@ spec:
   config:
     featureGates:
       - HonorWaitForFirstConsumer
-    scratchSpaceStorageClass: longhorn
+    scratchSpaceStorageClass: local-path
   imagePullPolicy: IfNotPresent
   workload:
     nodeSelector:

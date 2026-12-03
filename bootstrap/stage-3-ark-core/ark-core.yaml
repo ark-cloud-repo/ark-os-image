@@ -26,20 +26,66 @@ spec:
           image: ghcr.io/ark-cloud-repo/ark-control-plane:latest
           args:
             - --mode=kubernetes
-            - --addr=:8080
+            - --addr=:8443
             - --data-dir=/var/lib/ark
             - --namespace=ark-system
             - --lease-name=ark-gitengine-lock
+            - --tls-enabled=true
+            - --require-auth=true
+            - --seed-demo=false
             - --flux-webhook-url=http://notification-controller.flux-system.svc.cluster.local./hook/ark-tenant-webhook
+          env:
+            - name: GOMEMLIMIT
+              value: 48MiB
+            - name: GOGC
+              value: "50"
+            - name: ARK_ADMIN_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: ark-admin-credentials
+                  key: username
+            - name: ARK_ADMIN_PASSWORD_HASH
+              valueFrom:
+                secretKeyRef:
+                  name: ark-admin-credentials
+                  key: password-hash
+            - name: ARK_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: ark-admin-credentials
+                  key: jwt-secret
+            - name: ARK_GIT_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: ark-git-internal-token
+                  key: username
+            - name: ARK_GIT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: ark-git-internal-token
+                  key: password
+            - name: ARK_WEBHOOK_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: ark-webhook-token
+                  key: token
           ports:
-            - containerPort: 8080
-              name: http
+            - containerPort: 8443
+              name: https
           readinessProbe:
             httpGet:
               path: /healthz
-              port: http
+              port: https
+              scheme: HTTPS
             initialDelaySeconds: 5
             periodSeconds: 10
+          resources:
+            requests:
+              cpu: 25m
+              memory: 24Mi
+            limits:
+              cpu: 250m
+              memory: 64Mi
           volumeMounts:
             - name: state-git
               mountPath: /var/lib/ark
@@ -57,9 +103,9 @@ spec:
   selector:
     ark.cloudos.io/git-server: "true"
   ports:
-    - name: http
-      port: 8080
-      targetPort: http
+    - name: https
+      port: 8443
+      targetPort: https
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -84,17 +130,25 @@ spec:
         - name: ark-web-console
           image: ghcr.io/ark-cloud-repo/ark-web-console:latest
           ports:
-            - containerPort: 80
-              name: http
+            - containerPort: 8443
+              name: https
           env:
             - name: ARK_CONTROL_PLANE_UPSTREAM
-              value: http://ark-control-plane.ark-system.svc.cluster.local:8080
+              value: https://ark-control-plane.ark-system.svc.cluster.local:8443
           readinessProbe:
             httpGet:
               path: /
-              port: http
+              port: https
+              scheme: HTTPS
             initialDelaySeconds: 5
             periodSeconds: 10
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 32Mi
 ---
 apiVersion: v1
 kind: Service
@@ -106,7 +160,7 @@ spec:
   selector:
     app: ark-web-console
   ports:
-    - name: http
-      port: 80
-      targetPort: http
-      nodePort: 30080
+    - name: https
+      port: 443
+      targetPort: https
+      nodePort: 30443
