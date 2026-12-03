@@ -1,31 +1,28 @@
 # ark-os-image
 
-Immutable Talos Linux v1.9.5 OS image profiles, universal hardware-agnostic MachineConfig templates, Sylva-style strict dependency Bootstrap DAG, initial `state-template` GitOps seed tree, and formal `everystate conform` verification for Ark Private Cloud OS.
+Immutable Talos Linux v1.9.5 OS image profiles, Proxmox-style Live TUI Installer ISO (`cmd/ark-installer`), universal hardware-agnostic MachineConfig templates, Sylva-style strict dependency Bootstrap DAG, clean `state-template` GitOps seed tree, and formal `everystate conform` verification for Ark Private Cloud OS.
 
-## Universal Zero-Touch Quickstart (Any Bare-Metal / VM)
+## Zero-`talosctl` Live Installer Quickstart (`v0.2.0`)
 
-1. **Download ISO or QCOW2** from [Releases](https://github.com/ark-cloud-repo/ark-os-image/releases) and boot your host (configure static IP via `F3` on Talos console if not using DHCP).
-2. **Generate config & apply with remote universal patch** (`diskSelector` automatically matches any disk >= 20GB — SATA, NVMe, VirtIO, or SCSI):
+1. **Download & Boot ISO** from [Releases (`v0.2.0`)](https://github.com/ark-cloud-repo/ark-os-image/releases/tag/v0.2.0) (`ark-v0.2.0-installer-amd64.iso`) on bare-metal or KVM/Proxmox VMs.
+2. **Interactive TUI Setup (no external CLI needed):**
+   - Choose **`create`** (initial cluster) or **`join`** (add nodes 1-by-1 with a single-use SHA-256 CA-pinned Join Token from the Web Console).
+   - Select node role (**`all-in-one`**, **`master-only`**, or **`worker-only`**), storage profile (**`lite`** `local-path` default or **`ha`** Longhorn), network (`dhcp` or `static`), target disk (`diskSelector >= 20GB`), and **Admin Password** (hashed with PBKDF2-SHA256).
+   - The installer flashes Talos Linux, generates unique 256-bit cluster secrets, writes `CIDATA` (`user-data` / `meta-data`), and reboots into a clean empty cluster (`state-template` has zero dummy tenants/workloads).
+3. **Open HTTPS Web Console:**
+   Once Flux Stage 0–3 complete automatically, access **`https://<NODE_IP>:30443`** and log in with your Admin Password.
 
-```bash
-talosctl gen config ark-cluster https://<NODE_IP>:6443 \
-  --config-patch-control-plane @<(curl -sL https://raw.githubusercontent.com/ark-cloud-repo/ark-os-image/main/talos/all-in-one.yaml) \
-  -o _out/talos
+## Adding Nodes 1-by-1 (Proxmox-style Clustering)
 
-talosctl apply-config --insecure --nodes <NODE_IP> --file _out/talos/controlplane.yaml
-talosctl bootstrap --nodes <NODE_IP> --endpoints <NODE_IP>
-talosctl kubeconfig --nodes <NODE_IP> --endpoints <NODE_IP>
-```
+1. In the Ark Web Console (`Nodes` view), click **`[+ Add Node]`**, pick **`Worker Only`**, **`Master Only`**, or **`All-in-One`**, and generate a 15-minute single-use join token (`arkjoin_...`) with pinned control-plane HTTPS URL and SHA-256 CA fingerprint.
+2. Boot the next machine from **`ark-v0.2.0-installer-amd64.iso`**, choose **`join`**, enter the Control Plane URL, CA SHA-256 fingerprint, and token — the node fetches its MachineConfig over TLS and joins automatically.
 
-Multi-node clusters replace `all-in-one.yaml` with `talos/controlplane.yaml` and `talos/worker.yaml`. Once Stage 0–3 complete automatically over Flux, open **`http://<NODE_IP>:30080`**.
+## Ultra-Lite Footprint & Structure
 
-## Structure
-
-- `imager/talos-profile.yaml` & `imager/schematic.yaml` — Talos v1.9.5 ISO, Metal RAW, and Proxmox QCOW2 build profiles & Image Factory schematic (`6138299986fa7b8ca368b0463fb1bbf0625ab9a7e24ec29bb4c13c54b95b2bce`).
-- `scripts/build-iso.sh` & `Makefile` — Reproducible Image Factory download & QCOW2 build (`iso`, `metal-raw`, `qcow2`, `all`, `verify`).
-- `talos/` — Hardware-agnostic `controlplane.yaml`, `worker.yaml`, and `all-in-one.yaml` (`diskSelector`, `cni: none`, Kube-OVN `extraMounts`, Flux + RBAC `extraManifests`, minimal `<100KB` `inlineManifests`).
-- `bootstrap/` — Strict 4-stage Flux Bootstrap DAG (`stage-0-cni` -> `stage-1-csi-git` -> `stage-2-kubevirt` -> `stage-3-ark-core`) with explicit `dependsOn`, `healthChecks`, `ark-tenant-webhook`, and `SystemRelease`-gated static infra.
-- `state-template/` — Initial GitOps seed tree (`core/system-release.yaml`, `adapters/storage.yaml`, `plugins/registry.yaml`, `tenants/prod-core/...`).
+- `installer-iso/` & `cmd/ark-installer/` — Pure-Go TUI installer + Alpine v3.21 GRUB BIOS/UEFI hybrid ISO builder (`~182 MiB` ISO with embedded `nocloud-amd64.raw.xz`).
+- `talos/` — Hardware-agnostic `controlplane.yaml`, `worker.yaml`, and `all-in-one.yaml` (`diskSelector`, `cni: none`, writable `/var/lib/openvswitch/*` `extraMounts`, Flux + RBAC `extraManifests`, `useEmulation: true` KubeVirt support).
+- `bootstrap/` — Strict 4-stage Flux Bootstrap DAG (`stage-0-cni` -> `stage-1-csi-git` -> `stage-2-kubevirt` -> `stage-3-ark-core`) tuned for minimal footprint (`24Mi`/`64Mi` requests, `local-path` default CSI).
+- `state-template/` — Blank GitOps seed tree (`core/system-release.yaml`, `adapters/local-path.yaml`, `plugins/registry.yaml`, empty `tenants/`).
 - `pkg/dagverify/` & `cmd/dagverify/` — YAML, universal Talos template, Bootstrap DAG invariants, and `everystate conform` verification against `BootstrapDAG.tla`.
 
 ## Verify
