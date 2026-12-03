@@ -7,7 +7,8 @@ machine:
     node-role.cloudos.io/compute: "true"
     node-role.cloudos.io/storage: "true"
   install:
-    disk: /dev/sda
+    diskSelector:
+      size: ">= 20GB"
     image: factory.talos.dev/installer/6138299986fa7b8ca368b0463fb1bbf0625ab9a7e24ec29bb4c13c54b95b2bce:v1.9.5
     bootloader: true
     wipe: false
@@ -69,9 +70,6 @@ machine:
       enabled: true
       forwardKubeDNSToHost: true
 cluster:
-  clusterName: ark-cluster
-  controlPlane:
-    endpoint: https://127.0.0.1:6443
   network:
     cni:
       name: none

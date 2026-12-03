@@ -153,6 +153,16 @@ func ValidateTalosConfigs(repoRoot string) error {
 			return fmt.Errorf("%s: expected cluster.network.cni.name == none, got %q", rel, cniName)
 		}
 
+		if hardDisk := nestedString(doc, "machine", "install", "disk"); hardDisk != "" {
+			return fmt.Errorf("%s: machine.install.disk must not be hardcoded (%q); use machine.install.diskSelector", rel, hardDisk)
+		}
+		if selectorSize := nestedString(doc, "machine", "install", "diskSelector", "size"); selectorSize == "" {
+			return fmt.Errorf("%s: missing machine.install.diskSelector.size", rel)
+		}
+		if ep := nestedString(doc, "cluster", "controlPlane", "endpoint"); ep != "" {
+			return fmt.Errorf("%s: cluster.controlPlane.endpoint must not be hardcoded (%q) in universal templates", rel, ep)
+		}
+
 		wipeVal, hasWipe := nestedBool(doc, "machine", "install", "wipe")
 		if !hasWipe || wipeVal {
 			return fmt.Errorf("%s: expected machine.install.wipe == false for A/B preservation", rel)
@@ -200,10 +210,14 @@ func ValidateTalosConfigs(repoRoot string) error {
 				return fmt.Errorf("%s: inlineManifests must include bootstrap manifests", rel)
 			}
 			body := combined.String()
-			for _, token := range []string{"ark-system", "source-controller", "kustomize-controller", "ark-stage-0-cni"} {
+			for _, token := range []string{"ark-system", "flux-system", "ark-bootstrap", "https://github.com/ark-cloud-repo/ark-os-image.git"} {
 				if !strings.Contains(body, token) {
 					return fmt.Errorf("%s: inlineManifests missing %q", rel, token)
 				}
+			}
+			extras := stringSetFromSlice(nestedSlice(doc, "cluster", "extraManifests"))
+			if len(extras) < 2 {
+				return fmt.Errorf("%s: cluster.extraManifests must include Flux install and Ark RBAC URLs", rel)
 			}
 		}
 	}

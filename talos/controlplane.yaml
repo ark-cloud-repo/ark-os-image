@@ -7,7 +7,8 @@ machine:
     node-role.cloudos.io/controller: "true"
     node-role.cloudos.io/network-gw: "true"
   install:
-    disk: /dev/sda
+    diskSelector:
+      size: ">= 20GB"
     image: factory.talos.dev/installer/6138299986fa7b8ca368b0463fb1bbf0625ab9a7e24ec29bb4c13c54b95b2bce:v1.9.5
     bootloader: true
     wipe: false
@@ -69,9 +70,6 @@ machine:
       enabled: true
       forwardKubeDNSToHost: true
 cluster:
-  clusterName: ark-cluster
-  controlPlane:
-    endpoint: https://127.0.0.1:6443
   allowSchedulingOnControlPlanes: false
   network:
     cni:
@@ -80,6 +78,9 @@ cluster:
       - 10.244.0.0/16
     serviceSubnets:
       - 10.96.0.0/12
+  extraManifests:
+    - https://github.com/fluxcd/flux2/releases/download/v2.5.1/install.yaml
+    - https://raw.githubusercontent.com/ark-cloud-repo/ark-control-plane/main/deploy/k8s/rbac.yaml
   inlineManifests:
     - name: ark-namespaces
       contents: |
@@ -96,109 +97,29 @@ cluster:
           name: flux-system
           labels:
             ark.cloudos.io/managed: "true"
-    - name: flux-core-bootstrap-stub
+    - name: ark-bootstrap-root
       contents: |
-        apiVersion: v1
-        kind: ServiceAccount
+        apiVersion: source.toolkit.fluxcd.io/v1
+        kind: GitRepository
         metadata:
-          name: flux-bootstrap
-          namespace: flux-system
-        ---
-        apiVersion: rbac.authorization.k8s.io/v1
-        kind: ClusterRoleBinding
-        metadata:
-          name: flux-bootstrap-admin
-        roleRef:
-          apiGroup: rbac.authorization.k8s.io
-          kind: ClusterRole
-          name: cluster-admin
-        subjects:
-          - kind: ServiceAccount
-            name: flux-bootstrap
-            namespace: flux-system
-        ---
-        apiVersion: apps/v1
-        kind: Deployment
-        metadata:
-          name: source-controller
+          name: ark-bootstrap
           namespace: flux-system
         spec:
-          replicas: 1
-          selector:
-            matchLabels:
-              app: source-controller
-          template:
-            metadata:
-              labels:
-                app: source-controller
-            spec:
-              serviceAccountName: flux-bootstrap
-              containers:
-                - name: manager
-                  image: ghcr.io/fluxcd/source-controller:v1.5.0
+          interval: 24h
+          url: https://github.com/ark-cloud-repo/ark-os-image.git
+          ref:
+            branch: main
         ---
-        apiVersion: apps/v1
-        kind: Deployment
-        metadata:
-          name: kustomize-controller
-          namespace: flux-system
-        spec:
-          replicas: 1
-          selector:
-            matchLabels:
-              app: kustomize-controller
-          template:
-            metadata:
-              labels:
-                app: kustomize-controller
-            spec:
-              serviceAccountName: flux-bootstrap
-              containers:
-                - name: manager
-                  image: ghcr.io/fluxcd/kustomize-controller:v1.5.1
-        ---
-        apiVersion: apps/v1
-        kind: Deployment
-        metadata:
-          name: notification-controller
-          namespace: flux-system
-        spec:
-          replicas: 1
-          selector:
-            matchLabels:
-              app: notification-controller
-          template:
-            metadata:
-              labels:
-                app: notification-controller
-            spec:
-              serviceAccountName: flux-bootstrap
-              containers:
-                - name: manager
-                  image: ghcr.io/fluxcd/notification-controller:v1.5.0
-    - name: ark-stage-0-trigger
-      contents: |
         apiVersion: kustomize.toolkit.fluxcd.io/v1
         kind: Kustomization
         metadata:
-          name: ark-stage-0-cni
+          name: ark-bootstrap
           namespace: flux-system
         spec:
           interval: 24h
           retryInterval: 1m
-          timeout: 10m
-          wait: true
           prune: true
-          path: ./bootstrap/stage-0-cni
+          path: ./bootstrap
           sourceRef:
             kind: GitRepository
             name: ark-bootstrap
-          healthChecks:
-            - apiVersion: apps/v1
-              kind: Deployment
-              name: kube-ovn-controller
-              namespace: kube-system
-            - apiVersion: apps/v1
-              kind: DaemonSet
-              name: ovs-ovn
-              namespace: kube-system

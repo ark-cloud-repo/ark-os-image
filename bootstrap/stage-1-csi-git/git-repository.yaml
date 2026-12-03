@@ -1,4 +1,14 @@
 apiVersion: v1
+kind: Secret
+metadata:
+  name: ark-git-internal-token
+  namespace: flux-system
+type: Opaque
+stringData:
+  username: ark
+  password: ark-internal-bootstrap-token
+---
+apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: ark-state-git
