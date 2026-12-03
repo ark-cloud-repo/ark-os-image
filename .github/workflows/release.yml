@@ -98,7 +98,6 @@ jobs:
             - `ark-${{ steps.meta.outputs.tag }}-nocloud-amd64.qcow2` — Proxmox / KVM QCOW2 image
             - `SHA256SUMS` & `SCHEMATIC_ID.txt`
           files: |
-            ark-os-image/_out/ark-*-installer-amd64.iso
             ark-os-image/_out/ark-*
             ark-os-image/_out/SCHEMATIC_ID.txt
             ark-os-image/_out/SHA256SUMS
