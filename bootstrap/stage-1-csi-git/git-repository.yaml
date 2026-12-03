@@ -58,7 +58,7 @@ spec:
     spec:
       containers:
         - name: git-seed
-          image: ghcr.io/ark-cloud-os/ark-control-plane:latest
+          image: ghcr.io/ark-cloud-repo/ark-control-plane:latest
           args:
             - --mode=standalone
             - --addr=:8080

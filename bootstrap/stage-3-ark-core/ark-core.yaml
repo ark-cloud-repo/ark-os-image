@@ -23,7 +23,7 @@ spec:
         node-role.cloudos.io/controller: "true"
       containers:
         - name: ark-control-plane
-          image: ghcr.io/ark-cloud-os/ark-control-plane:latest
+          image: ghcr.io/ark-cloud-repo/ark-control-plane:latest
           args:
             - --mode=kubernetes
             - --addr=:8080
@@ -82,7 +82,7 @@ spec:
         node-role.cloudos.io/controller: "true"
       containers:
         - name: ark-web-console
-          image: ghcr.io/ark-cloud-os/ark-web-console:latest
+          image: ghcr.io/ark-cloud-repo/ark-web-console:latest
           ports:
             - containerPort: 80
               name: http

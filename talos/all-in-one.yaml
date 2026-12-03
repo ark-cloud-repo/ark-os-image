@@ -10,7 +10,7 @@ machine:
     node-role.cloudos.io/network-gw: "true"
   install:
     disk: /dev/sda
-    image: ghcr.io/ark-cloud-os/talos-installer:v1.9.5
+    image: factory.talos.dev/installer/6138299986fa7b8ca368b0463fb1bbf0625ab9a7e24ec29bb4c13c54b95b2bce:v1.9.5
     bootloader: true
     wipe: false
     extraKernelArgs:

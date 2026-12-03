@@ -1,0 +1,14 @@
+customization:
+  extraKernelArgs:
+    - intel_iommu=on
+    - amd_iommu=on
+    - iommu=pt
+    - hugepagesz=1G
+    - module_blacklist=nouveau
+  systemExtensions:
+    officialExtensions:
+      - siderolabs/iscsi-tools
+      - siderolabs/qemu-guest-agent
+      - siderolabs/util-linux-tools
+      - siderolabs/intel-ucode
+      - siderolabs/amd-ucode

@@ -1,0 +1,101 @@
+name: Verify & Release Talos OS Image
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release tag version (e.g. v0.1.0)
+        required: true
+        default: v0.1.0
+
+permissions:
+  contents: write
+
+jobs:
+  verify-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout ark-os-image
+        uses: actions/checkout@v4
+        with:
+          path: ark-os-image
+
+      - name: Checkout ark-planning
+        uses: actions/checkout@v4
+        with:
+          repository: ark-cloud-repo/ark-planning
+          path: ark-planning
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ark-os-image/go.mod
+
+      - name: Setup Node.js for everystate
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install everystate
+        run: npm install -g everystate@0.4.6
+
+      - name: Verify YAML, Talos configs, Bootstrap DAG & TLA+ conform
+        working-directory: ark-os-image
+        run: |
+          go test -count=1 -v ./...
+          go run ./cmd/dagverify
+
+      - name: Resolve release tag
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        id: meta
+        shell: bash
+        run: |
+          TAG="${{ inputs.version || github.ref_name }}"
+          if [[ "$TAG" == "main" ]]; then TAG="v0.1.0"; fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Install image factory tools
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-utils xz-utils jq curl
+
+      - name: Build Talos ISO, Metal RAW, and Proxmox QCOW2
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        working-directory: ark-os-image
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.tag }}
+          TALOS_VERSION: v1.9.5
+        run: |
+          bash scripts/build-iso.sh all
+          ls -lh _out/
+          cat _out/SHA256SUMS
+
+      - name: Publish GitHub Release with Talos Images
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "Ark Cloud OS Image ${{ steps.meta.outputs.tag }} (Talos v1.9.5)"
+          generate_release_notes: true
+          body: |
+            ## Ark Cloud OS Appliance Images (${{ steps.meta.outputs.tag }})
+
+            - **Talos Base:** `v1.9.5`
+            - **Image Factory Schematic:** `6138299986fa7b8ca368b0463fb1bbf0625ab9a7e24ec29bb4c13c54b95b2bce`
+            - **Installer Image:** `factory.talos.dev/installer/6138299986fa7b8ca368b0463fb1bbf0625ab9a7e24ec29bb4c13c54b95b2bce:v1.9.5`
+            - **Kernel Args:** `intel_iommu=on amd_iommu=on iommu=pt hugepagesz=1G module_blacklist=nouveau`
+            - **System Extensions:** `iscsi-tools`, `qemu-guest-agent`, `util-linux-tools`, `intel-ucode`, `amd-ucode`
+
+            ### Artifacts
+            - `ark-${{ steps.meta.outputs.tag }}-metal-amd64.iso` — Bare-metal / VM boot ISO
+            - `ark-${{ steps.meta.outputs.tag }}-metal-amd64.raw.xz` — Compressed bare-metal disk image
+            - `ark-${{ steps.meta.outputs.tag }}-nocloud-amd64.qcow2` — Proxmox / KVM QCOW2 image
+            - `SHA256SUMS` & `SCHEMATIC_ID.txt`
+          files: |
+            ark-os-image/_out/ark-*
+            ark-os-image/_out/SCHEMATIC_ID.txt
+            ark-os-image/_out/SHA256SUMS
