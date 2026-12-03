@@ -1,0 +1,560 @@
+package dagverify
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+const MaxTalosInlineManifestBytes = 100 * 1024
+
+func FindRepoRoot(startDir string) (string, error) {
+	dir, err := filepath.Abs(startDir)
+	if err != nil {
+		return "", err
+	}
+	for i := 0; i < 6; i++ {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			if _, err := os.Stat(filepath.Join(dir, "bootstrap")); err == nil {
+				return dir, nil
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return "", fmt.Errorf("could not locate ark-os-image root from %s", startDir)
+}
+
+func FindPlanningTLAPaths(repoRoot string) (string, string, error) {
+	dir, err := filepath.Abs(repoRoot)
+	if err != nil {
+		return "", "", err
+	}
+	for i := 0; i < 4; i++ {
+		tla := filepath.Join(dir, "ark-planning", "specs", "tla", "BootstrapDAG.tla")
+		cfg := filepath.Join(dir, "ark-planning", "specs", "tla", "BootstrapDAG.cfg")
+		if _, err := os.Stat(tla); err == nil {
+			if _, err := os.Stat(cfg); err == nil {
+				return tla, cfg, nil
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return "", "", fmt.Errorf("could not locate ark-planning/specs/tla/BootstrapDAG.tla from %s", repoRoot)
+}
+
+func ParseYAMLDocuments(path string) ([]map[string]any, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	var docs []map[string]any
+	for {
+		var doc map[string]any
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if doc != nil {
+			docs = append(docs, doc)
+		}
+	}
+	if len(docs) == 0 {
+		return nil, fmt.Errorf("%s: contains no YAML documents", path)
+	}
+	return docs, nil
+}
+
+func ValidateAllYAML(repoRoot string) ([]string, error) {
+	var files []string
+	err := filepath.WalkDir(repoRoot, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if name == ".git" || name == "_out" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		ext := strings.ToLower(filepath.Ext(p))
+		if ext == ".yaml" || ext == ".yml" {
+			files = append(files, p)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(files)
+	if len(files) == 0 {
+		return nil, fmt.Errorf("no YAML files found in %s", repoRoot)
+	}
+	for _, f := range files {
+		if _, err := ParseYAMLDocuments(f); err != nil {
+			return nil, err
+		}
+	}
+	return files, nil
+}
+
+func ValidateTalosConfigs(repoRoot string) error {
+	if err := validateImagerProfiles(repoRoot); err != nil {
+		return err
+	}
+	requiredMounts := []string{
+		"/etc/openvswitch",
+		"/var/run/openvswitch",
+		"/var/log/openvswitch",
+		"/etc/cni/net.d",
+	}
+	expectedLabels := map[string][]string{
+		"talos/controlplane.yaml": {"node-role.cloudos.io/controller", "node-role.cloudos.io/network-gw"},
+		"talos/worker.yaml":       {"node-role.cloudos.io/compute", "node-role.cloudos.io/storage"},
+		"talos/all-in-one.yaml": {
+			"node-role.cloudos.io/controller",
+			"node-role.cloudos.io/compute",
+			"node-role.cloudos.io/storage",
+			"node-role.cloudos.io/network-gw",
+		},
+	}
+
+	for rel, labels := range expectedLabels {
+		full := filepath.Join(repoRoot, filepath.FromSlash(rel))
+		docs, err := ParseYAMLDocuments(full)
+		if err != nil {
+			return err
+		}
+		doc := docs[0]
+
+		cniName := nestedString(doc, "cluster", "network", "cni", "name")
+		if cniName != "none" {
+			return fmt.Errorf("%s: expected cluster.network.cni.name == none, got %q", rel, cniName)
+		}
+
+		wipeVal, hasWipe := nestedBool(doc, "machine", "install", "wipe")
+		if !hasWipe || wipeVal {
+			return fmt.Errorf("%s: expected machine.install.wipe == false for A/B preservation", rel)
+		}
+
+		mounts := nestedSlice(doc, "machine", "kubelet", "extraMounts")
+		mountSet := make(map[string]bool)
+		for _, item := range mounts {
+			if m, ok := item.(map[string]any); ok {
+				if dst, ok := m["destination"].(string); ok {
+					mountSet[dst] = true
+				}
+			}
+		}
+		for _, req := range requiredMounts {
+			if !mountSet[req] {
+				return fmt.Errorf("%s: missing kubelet extraMount %s", rel, req)
+			}
+		}
+
+		nodeLabels := nestedMap(doc, "machine", "nodeLabels")
+		for _, lbl := range labels {
+			if _, ok := nodeLabels[lbl]; !ok {
+				return fmt.Errorf("%s: missing nodeLabel %s", rel, lbl)
+			}
+		}
+
+		inline := nestedSlice(doc, "cluster", "inlineManifests")
+		totalBytes := 0
+		var combined strings.Builder
+		for _, item := range inline {
+			if m, ok := item.(map[string]any); ok {
+				if contents, ok := m["contents"].(string); ok {
+					totalBytes += len(contents)
+					combined.WriteString(contents)
+					combined.WriteByte('\n')
+				}
+			}
+		}
+		if totalBytes >= MaxTalosInlineManifestBytes {
+			return fmt.Errorf("%s: inlineManifests payload %d bytes exceeds %d budget", rel, totalBytes, MaxTalosInlineManifestBytes)
+		}
+		if rel != "talos/worker.yaml" {
+			if totalBytes == 0 {
+				return fmt.Errorf("%s: inlineManifests must include bootstrap manifests", rel)
+			}
+			body := combined.String()
+			for _, token := range []string{"ark-system", "source-controller", "kustomize-controller", "ark-stage-0-cni"} {
+				if !strings.Contains(body, token) {
+					return fmt.Errorf("%s: inlineManifests missing %q", rel, token)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func validateImagerProfiles(repoRoot string) error {
+	profilePath := filepath.Join(repoRoot, "imager", "talos-profile.yaml")
+	docs, err := ParseYAMLDocuments(profilePath)
+	if err != nil {
+		return err
+	}
+	if len(docs) != 3 {
+		return fmt.Errorf("imager/talos-profile.yaml: expected 3 profile documents (iso, raw, qcow2), got %d", len(docs))
+	}
+
+	reqArgs := []string{"intel_iommu=on", "amd_iommu=on", "iommu=pt", "hugepagesz=1G", "module_blacklist=nouveau"}
+	reqExts := []string{
+		"siderolabs/iscsi-tools",
+		"siderolabs/qemu-guest-agent",
+		"siderolabs/util-linux-tools",
+		"siderolabs/intel-ucode",
+		"siderolabs/amd-ucode",
+	}
+	reqMods := []string{"openvswitch", "vfio-pci", "vhost_net", "kvm", "nbd"}
+
+	seenTargets := make(map[string]bool)
+	for i, doc := range docs {
+		if ver, _ := doc["version"].(string); ver != "v1.9.5" {
+			return fmt.Errorf("imager/talos-profile.yaml[%d]: version = %q, want v1.9.5", i, ver)
+		}
+		args := stringSetFromSlice(nestedSlice(doc, "customization", "extraKernelArgs"))
+		for _, a := range reqArgs {
+			if !args[a] {
+				return fmt.Errorf("imager/talos-profile.yaml[%d]: missing kernel arg %s", i, a)
+			}
+		}
+		exts := stringSetFromSlice(nestedSlice(doc, "customization", "systemExtensions", "officialExtensions"))
+		for _, e := range reqExts {
+			if !exts[e] {
+				return fmt.Errorf("imager/talos-profile.yaml[%d]: missing extension %s", i, e)
+			}
+		}
+		mods := make(map[string]bool)
+		for _, item := range nestedSlice(doc, "input", "kernel", "modules") {
+			if m, ok := item.(map[string]any); ok {
+				if name, ok := m["name"].(string); ok {
+					mods[name] = true
+				}
+			}
+		}
+		for _, mod := range reqMods {
+			if !mods[mod] {
+				return fmt.Errorf("imager/talos-profile.yaml[%d]: missing kernel module %s", i, mod)
+			}
+		}
+		outKind := nestedString(doc, "output", "kind")
+		if outKind == "iso" {
+			seenTargets["iso"] = true
+		} else if outKind == "image" {
+			diskFmt := nestedString(doc, "output", "imageOptions", "diskFormat")
+			seenTargets[diskFmt] = true
+		}
+	}
+	for _, target := range []string{"iso", "raw", "qcow2"} {
+		if !seenTargets[target] {
+			return fmt.Errorf("imager/talos-profile.yaml: missing output target %s", target)
+		}
+	}
+	return nil
+}
+
+func stringSetFromSlice(items []any) map[string]bool {
+	out := make(map[string]bool, len(items))
+	for _, item := range items {
+		if s, ok := item.(string); ok {
+			out[s] = true
+		}
+	}
+	return out
+}
+
+func ValidateBootstrapDAG(repoRoot string) error {
+	bootstrapDir := filepath.Join(repoRoot, "bootstrap")
+	kustomizations := make(map[string]map[string]any)
+	receivers := make(map[string]map[string]any)
+	gitRepos := make(map[string]map[string]any)
+	var kubevirtDoc map[string]any
+
+	err := filepath.WalkDir(bootstrapDir, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() || (filepath.Ext(p) != ".yaml" && filepath.Ext(p) != ".yml") {
+			return nil
+		}
+		docs, err := ParseYAMLDocuments(p)
+		if err != nil {
+			return err
+		}
+		for _, doc := range docs {
+			apiVer, _ := doc["apiVersion"].(string)
+			kind, _ := doc["kind"].(string)
+			meta := nestedMap(doc, "metadata")
+			name, _ := meta["name"].(string)
+
+			switch {
+			case kind == "Kustomization" && strings.HasPrefix(apiVer, "kustomize.toolkit.fluxcd.io/"):
+				kustomizations[name] = doc
+			case kind == "Receiver" && strings.HasPrefix(apiVer, "notification.toolkit.fluxcd.io/"):
+				receivers[name] = doc
+			case kind == "GitRepository" && strings.HasPrefix(apiVer, "source.toolkit.fluxcd.io/"):
+				gitRepos[name] = doc
+			case kind == "KubeVirt" && strings.HasPrefix(apiVer, "kubevirt.io/"):
+				kubevirtDoc = doc
+			}
+
+			if strings.Contains(apiVer, "toolkit.fluxcd.io/") && kind != "Receiver" {
+				intervalStr := nestedString(doc, "spec", "interval")
+				if intervalStr == "" {
+					return fmt.Errorf("%s (%s/%s): missing spec.interval", p, kind, name)
+				}
+				dur, err := time.ParseDuration(intervalStr)
+				if err != nil {
+					return fmt.Errorf("%s (%s/%s): invalid interval %q: %w", p, kind, name, intervalStr, err)
+				}
+				if dur < 12*time.Hour {
+					return fmt.Errorf("%s (%s/%s): interval %s < 12h risks periodic resync storm", p, kind, name, intervalStr)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	stages := []struct {
+		name      string
+		dep       string
+		checkRefs []string
+	}{
+		{name: "ark-stage-0-cni", dep: "", checkRefs: []string{"kube-ovn-controller", "ovs-ovn"}},
+		{name: "ark-stage-1-csi-git", dep: "ark-stage-0-cni", checkRefs: []string{"longhorn-driver-deployer", "ark-git-seed"}},
+		{name: "ark-stage-2-kubevirt", dep: "ark-stage-1-csi-git", checkRefs: []string{"virt-operator", "virt-handler", "cdi-operator"}},
+		{name: "ark-stage-3-ark-core", dep: "ark-stage-2-kubevirt", checkRefs: []string{"ark-control-plane", "ark-web-console"}},
+	}
+
+	for _, st := range stages {
+		doc, ok := kustomizations[st.name]
+		if !ok {
+			return fmt.Errorf("missing Flux Kustomization %s", st.name)
+		}
+		deps := dependencyNames(doc)
+		if st.dep == "" {
+			if len(deps) != 0 {
+				return fmt.Errorf("%s must not have dependsOn, got %v", st.name, deps)
+			}
+		} else {
+			if len(deps) != 1 || deps[0] != st.dep {
+				return fmt.Errorf("%s must depend strictly on [%s], got %v", st.name, st.dep, deps)
+			}
+		}
+		checks := healthCheckNames(doc)
+		for _, req := range st.checkRefs {
+			if !checks[req] {
+				return fmt.Errorf("%s missing healthCheck for %s", st.name, req)
+			}
+		}
+	}
+
+	stateRepo, ok := gitRepos["ark-state-git"]
+	if !ok {
+		return fmt.Errorf("missing Flux GitRepository ark-state-git")
+	}
+	expectedURL := "http://ark-control-plane.ark-system.svc.cluster.local:8080/internal/git/state.git"
+	if got := nestedString(stateRepo, "spec", "url"); got != expectedURL {
+		return fmt.Errorf("ark-state-git url = %q, want %q", got, expectedURL)
+	}
+	if nestedString(stateRepo, "spec", "secretRef", "name") == "" {
+		return fmt.Errorf("ark-state-git missing spec.secretRef.name")
+	}
+
+	if kubevirtDoc == nil {
+		return fmt.Errorf("missing KubeVirt CR")
+	}
+	if evict := nestedString(kubevirtDoc, "spec", "configuration", "evictionStrategy"); evict != "LiveMigrate" {
+		return fmt.Errorf("KubeVirt spec.configuration.evictionStrategy = %q, want LiveMigrate", evict)
+	}
+
+	tenantsKS, ok := kustomizations["ark-tenants"]
+	if !ok {
+		return fmt.Errorf("missing Kustomization ark-tenants")
+	}
+	if p := nestedString(tenantsKS, "spec", "path"); p != "./tenants" {
+		return fmt.Errorf("ark-tenants spec.path = %q, want ./tenants", p)
+	}
+
+	staticKS, ok := kustomizations["ark-static-infra"]
+	if !ok {
+		return fmt.Errorf("missing Kustomization ark-static-infra")
+	}
+	staticAnnotations := nestedMap(staticKS, "metadata", "annotations")
+	if gate, _ := staticAnnotations["ark.cloudos.io/system-release-gate"].(string); gate != "core/system-release.yaml" {
+		return fmt.Errorf("ark-static-infra missing system-release-gate annotation core/system-release.yaml")
+	}
+
+	rx, ok := receivers["ark-tenant-webhook"]
+	if !ok {
+		return fmt.Errorf("missing Flux Receiver ark-tenant-webhook")
+	}
+	rxResources := nestedSlice(rx, "spec", "resources")
+	if len(rxResources) != 1 {
+		return fmt.Errorf("ark-tenant-webhook must target exactly 1 Kustomization (ark-tenants), got %d", len(rxResources))
+	}
+	targetMap, _ := rxResources[0].(map[string]any)
+	if targetKind, _ := targetMap["kind"].(string); targetKind != "Kustomization" {
+		return fmt.Errorf("ark-tenant-webhook target kind = %q, want Kustomization", targetKind)
+	}
+	if targetName, _ := targetMap["name"].(string); targetName != "ark-tenants" {
+		return fmt.Errorf("ark-tenant-webhook target name = %q, want ark-tenants", targetName)
+	}
+
+	if err := validateStateTemplate(repoRoot); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateStateTemplate(repoRoot string) error {
+	relDocs, err := ParseYAMLDocuments(filepath.Join(repoRoot, "state-template", "core", "system-release.yaml"))
+	if err != nil {
+		return err
+	}
+	rel := relDocs[0]
+	if api, _ := rel["apiVersion"].(string); api != "ark.cloudos.io/v1" {
+		return fmt.Errorf("system-release.yaml apiVersion = %q, want ark.cloudos.io/v1", api)
+	}
+	if kind, _ := rel["kind"].(string); kind != "SystemRelease" {
+		return fmt.Errorf("system-release.yaml kind = %q, want SystemRelease", kind)
+	}
+	if ver := nestedString(rel, "spec", "version"); ver != "1.0.0" {
+		return fmt.Errorf("system-release.yaml spec.version = %q, want 1.0.0", ver)
+	}
+
+	storageDocs, err := ParseYAMLDocuments(filepath.Join(repoRoot, "state-template", "adapters", "storage.yaml"))
+	if err != nil {
+		return err
+	}
+	if active := nestedString(storageDocs[0], "spec", "activeCSI"); active != "longhorn" {
+		return fmt.Errorf("storage.yaml spec.activeCSI = %q, want longhorn", active)
+	}
+
+	pluginDocs, err := ParseYAMLDocuments(filepath.Join(repoRoot, "state-template", "plugins", "registry.yaml"))
+	if err != nil {
+		return err
+	}
+	pluginStates := make(map[string]bool)
+	for _, item := range nestedSlice(pluginDocs[0], "spec", "plugins") {
+		if m, ok := item.(map[string]any); ok {
+			id, _ := m["id"].(string)
+			en, _ := m["enabled"].(bool)
+			pluginStates[id] = en
+		}
+	}
+	if !pluginStates["ext-dns-dhcp"] || pluginStates["faas-kata"] || pluginStates["ai-jev-mcp"] {
+		return fmt.Errorf("plugins/registry.yaml unexpected plugin states: %+v", pluginStates)
+	}
+
+	vpcPath := filepath.Join(repoRoot, "state-template", "tenants", "prod-core", "vpc", "vpc-prod-core", "manifest.yaml")
+	if _, err := ParseYAMLDocuments(vpcPath); err != nil {
+		return err
+	}
+	subnetPath := filepath.Join(repoRoot, "state-template", "tenants", "prod-core", "subnet", "subnet-prod-app", "manifest.yaml")
+	if _, err := ParseYAMLDocuments(subnetPath); err != nil {
+		return err
+	}
+	return nil
+}
+
+func dependencyNames(doc map[string]any) []string {
+	var out []string
+	for _, item := range nestedSlice(doc, "spec", "dependsOn") {
+		if m, ok := item.(map[string]any); ok {
+			if n, ok := m["name"].(string); ok && n != "" {
+				out = append(out, n)
+			}
+		}
+	}
+	return out
+}
+
+func healthCheckNames(doc map[string]any) map[string]bool {
+	out := make(map[string]bool)
+	for _, item := range nestedSlice(doc, "spec", "healthChecks") {
+		if m, ok := item.(map[string]any); ok {
+			if n, ok := m["name"].(string); ok && n != "" {
+				out[n] = true
+			}
+		}
+	}
+	return out
+}
+
+func nestedMap(doc map[string]any, keys ...string) map[string]any {
+	cur := doc
+	for _, k := range keys {
+		if cur == nil {
+			return nil
+		}
+		next, ok := cur[k].(map[string]any)
+		if !ok {
+			return nil
+		}
+		cur = next
+	}
+	return cur
+}
+
+func nestedSlice(doc map[string]any, keys ...string) []any {
+	if len(keys) == 0 {
+		return nil
+	}
+	parent := nestedMap(doc, keys[:len(keys)-1]...)
+	if parent == nil {
+		return nil
+	}
+	val, _ := parent[keys[len(keys)-1]].([]any)
+	return val
+}
+
+func nestedString(doc map[string]any, keys ...string) string {
+	if len(keys) == 0 {
+		return ""
+	}
+	parent := nestedMap(doc, keys[:len(keys)-1]...)
+	if parent == nil {
+		return ""
+	}
+	s, _ := parent[keys[len(keys)-1]].(string)
+	return s
+}
+
+func nestedBool(doc map[string]any, keys ...string) (bool, bool) {
+	if len(keys) == 0 {
+		return false, false
+	}
+	parent := nestedMap(doc, keys[:len(keys)-1]...)
+	if parent == nil {
+		return false, false
+	}
+	b, ok := parent[keys[len(keys)-1]].(bool)
+	return b, ok
+}

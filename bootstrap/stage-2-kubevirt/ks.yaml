@@ -1,0 +1,32 @@
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: ark-stage-2-kubevirt
+  namespace: flux-system
+  labels:
+    ark.cloudos.io/stage: "2"
+spec:
+  dependsOn:
+    - name: ark-stage-1-csi-git
+  interval: 24h
+  retryInterval: 1m
+  timeout: 15m
+  wait: true
+  prune: true
+  path: ./bootstrap/stage-2-kubevirt
+  sourceRef:
+    kind: GitRepository
+    name: ark-bootstrap
+  healthChecks:
+    - apiVersion: apps/v1
+      kind: Deployment
+      name: virt-operator
+      namespace: kubevirt
+    - apiVersion: apps/v1
+      kind: DaemonSet
+      name: virt-handler
+      namespace: kubevirt
+    - apiVersion: apps/v1
+      kind: Deployment
+      name: cdi-operator
+      namespace: cdi

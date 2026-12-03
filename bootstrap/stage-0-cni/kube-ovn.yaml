@@ -1,0 +1,44 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: kube-ovn
+  namespace: flux-system
+spec:
+  interval: 24h
+  url: https://kubeovn.github.io/kube-ovn/
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: kube-ovn
+  namespace: kube-system
+spec:
+  interval: 24h
+  chart:
+    spec:
+      chart: kube-ovn
+      version: "1.13.x"
+      sourceRef:
+        kind: HelmRepository
+        name: kube-ovn
+        namespace: flux-system
+  install:
+    remediation:
+      retries: 3
+  upgrade:
+    remediation:
+      retries: 3
+  values:
+    global:
+      registry:
+        address: docker.io/kubeovn
+    networking:
+      ENABLE_SSL: true
+      ENABLE_MIRROR: false
+      HW_OFFLOAD: false
+      POD_NIC_TYPE: veth-pair
+      NETWORK_TYPE: geneve
+    OPENVSWITCH_DIR: /etc/openvswitch
+    OVS_DIR: /var/run/openvswitch
+    LOG_DIR: /var/log/openvswitch
+    CNI_CONFIG_DIR: /etc/cni/net.d

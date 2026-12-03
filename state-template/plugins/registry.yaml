@@ -1,0 +1,19 @@
+apiVersion: ark.cloudos.io/v1
+kind: PluginRegistry
+metadata:
+  name: plugin-registry
+  namespace: ark-system
+spec:
+  plugins:
+    - id: ext-dns-dhcp
+      enabled: true
+      version: 1.4.0
+      chartRef: oci://ghcr.io/ark-cloud-os/charts/ext-dns-dhcp:1.4.0
+    - id: faas-kata
+      enabled: false
+      version: 0.9.2
+      chartRef: oci://ghcr.io/ark-cloud-os/charts/faas-kata:0.9.2
+    - id: ai-jev-mcp
+      enabled: false
+      version: 0.4.0
+      chartRef: oci://ghcr.io/ark-cloud-os/charts/ai-jev-mcp:0.4.0

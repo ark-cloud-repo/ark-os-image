@@ -1,0 +1,28 @@
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: ark-stage-3-ark-core
+  namespace: flux-system
+  labels:
+    ark.cloudos.io/stage: "3"
+spec:
+  dependsOn:
+    - name: ark-stage-2-kubevirt
+  interval: 24h
+  retryInterval: 1m
+  timeout: 10m
+  wait: true
+  prune: true
+  path: ./bootstrap/stage-3-ark-core
+  sourceRef:
+    kind: GitRepository
+    name: ark-bootstrap
+  healthChecks:
+    - apiVersion: apps/v1
+      kind: Deployment
+      name: ark-control-plane
+      namespace: ark-system
+    - apiVersion: apps/v1
+      kind: Deployment
+      name: ark-web-console
+      namespace: ark-system

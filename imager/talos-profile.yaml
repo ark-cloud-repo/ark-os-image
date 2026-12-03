@@ -1,0 +1,96 @@
+---
+arch: amd64
+platform: metal
+secureboot: false
+version: v1.9.5
+customization:
+  extraKernelArgs:
+    - intel_iommu=on
+    - amd_iommu=on
+    - iommu=pt
+    - hugepagesz=1G
+    - module_blacklist=nouveau
+  systemExtensions:
+    officialExtensions:
+      - siderolabs/iscsi-tools
+      - siderolabs/qemu-guest-agent
+      - siderolabs/util-linux-tools
+      - siderolabs/intel-ucode
+      - siderolabs/amd-ucode
+input:
+  kernel:
+    modules:
+      - name: openvswitch
+      - name: vfio-pci
+      - name: vhost_net
+      - name: kvm
+      - name: nbd
+output:
+  kind: iso
+  outFormat: raw
+---
+arch: amd64
+platform: metal
+secureboot: false
+version: v1.9.5
+customization:
+  extraKernelArgs:
+    - intel_iommu=on
+    - amd_iommu=on
+    - iommu=pt
+    - hugepagesz=1G
+    - module_blacklist=nouveau
+  systemExtensions:
+    officialExtensions:
+      - siderolabs/iscsi-tools
+      - siderolabs/qemu-guest-agent
+      - siderolabs/util-linux-tools
+      - siderolabs/intel-ucode
+      - siderolabs/amd-ucode
+input:
+  kernel:
+    modules:
+      - name: openvswitch
+      - name: vfio-pci
+      - name: vhost_net
+      - name: kvm
+      - name: nbd
+output:
+  kind: image
+  outFormat: raw
+  imageOptions:
+    diskSize: 1304428544
+    diskFormat: raw
+---
+arch: amd64
+platform: nocloud
+secureboot: false
+version: v1.9.5
+customization:
+  extraKernelArgs:
+    - intel_iommu=on
+    - amd_iommu=on
+    - iommu=pt
+    - hugepagesz=1G
+    - module_blacklist=nouveau
+  systemExtensions:
+    officialExtensions:
+      - siderolabs/iscsi-tools
+      - siderolabs/qemu-guest-agent
+      - siderolabs/util-linux-tools
+      - siderolabs/intel-ucode
+      - siderolabs/amd-ucode
+input:
+  kernel:
+    modules:
+      - name: openvswitch
+      - name: vfio-pci
+      - name: vhost_net
+      - name: kvm
+      - name: nbd
+output:
+  kind: image
+  outFormat: raw
+  imageOptions:
+    diskSize: 1304428544
+    diskFormat: qcow2

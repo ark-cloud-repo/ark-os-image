@@ -1,0 +1,20 @@
+apiVersion: ark.cloudos.io/v1
+kind: StorageAdapterConfig
+metadata:
+  name: storage-adapters
+  namespace: ark-system
+spec:
+  activeCSI: longhorn
+  standbyCSI:
+    - rook-ceph
+  adapters:
+    longhorn:
+      enabled: true
+      driver: driver.longhorn.io
+      supportsRWX: true
+      defaultPool: longhorn-rwx
+    rook-ceph:
+      enabled: false
+      driver: rook-ceph.rbd.csi.ceph.com
+      supportsRWX: false
+      defaultPool: ceph-nvme-block

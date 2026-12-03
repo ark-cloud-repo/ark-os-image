@@ -1,0 +1,204 @@
+version: v1alpha1
+debug: false
+persist: true
+machine:
+  type: controlplane
+  nodeLabels:
+    node-role.cloudos.io/controller: "true"
+    node-role.cloudos.io/network-gw: "true"
+  install:
+    disk: /dev/sda
+    image: ghcr.io/ark-cloud-os/talos-installer:v1.9.5
+    bootloader: true
+    wipe: false
+    extraKernelArgs:
+      - intel_iommu=on
+      - amd_iommu=on
+      - iommu=pt
+      - hugepagesz=1G
+      - module_blacklist=nouveau
+  kernel:
+    modules:
+      - name: openvswitch
+      - name: vfio-pci
+      - name: vhost_net
+      - name: kvm
+      - name: nbd
+  kubelet:
+    extraMounts:
+      - destination: /etc/openvswitch
+        type: bind
+        source: /etc/openvswitch
+        options:
+          - bind
+          - rshared
+          - rw
+      - destination: /var/run/openvswitch
+        type: bind
+        source: /var/run/openvswitch
+        options:
+          - bind
+          - rshared
+          - rw
+      - destination: /var/log/openvswitch
+        type: bind
+        source: /var/log/openvswitch
+        options:
+          - bind
+          - rshared
+          - rw
+      - destination: /etc/cni/net.d
+        type: bind
+        source: /etc/cni/net.d
+        options:
+          - bind
+          - rshared
+          - rw
+  sysctls:
+    net.ipv4.ip_forward: "1"
+    net.ipv6.conf.all.forwarding: "1"
+  features:
+    rbac: true
+    stableHostname: true
+    apidCheckExtKeyUsage: true
+    diskQuotaSupport: true
+    kubePrism:
+      enabled: true
+      port: 7445
+    hostDNS:
+      enabled: true
+      forwardKubeDNSToHost: true
+cluster:
+  clusterName: ark-cluster
+  controlPlane:
+    endpoint: https://127.0.0.1:6443
+  allowSchedulingOnControlPlanes: false
+  network:
+    cni:
+      name: none
+    podSubnets:
+      - 10.244.0.0/16
+    serviceSubnets:
+      - 10.96.0.0/12
+  inlineManifests:
+    - name: ark-namespaces
+      contents: |
+        apiVersion: v1
+        kind: Namespace
+        metadata:
+          name: ark-system
+          labels:
+            ark.cloudos.io/managed: "true"
+        ---
+        apiVersion: v1
+        kind: Namespace
+        metadata:
+          name: flux-system
+          labels:
+            ark.cloudos.io/managed: "true"
+    - name: flux-core-bootstrap-stub
+      contents: |
+        apiVersion: v1
+        kind: ServiceAccount
+        metadata:
+          name: flux-bootstrap
+          namespace: flux-system
+        ---
+        apiVersion: rbac.authorization.k8s.io/v1
+        kind: ClusterRoleBinding
+        metadata:
+          name: flux-bootstrap-admin
+        roleRef:
+          apiGroup: rbac.authorization.k8s.io
+          kind: ClusterRole
+          name: cluster-admin
+        subjects:
+          - kind: ServiceAccount
+            name: flux-bootstrap
+            namespace: flux-system
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: source-controller
+          namespace: flux-system
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: source-controller
+          template:
+            metadata:
+              labels:
+                app: source-controller
+            spec:
+              serviceAccountName: flux-bootstrap
+              containers:
+                - name: manager
+                  image: ghcr.io/fluxcd/source-controller:v1.5.0
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: kustomize-controller
+          namespace: flux-system
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: kustomize-controller
+          template:
+            metadata:
+              labels:
+                app: kustomize-controller
+            spec:
+              serviceAccountName: flux-bootstrap
+              containers:
+                - name: manager
+                  image: ghcr.io/fluxcd/kustomize-controller:v1.5.1
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: notification-controller
+          namespace: flux-system
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: notification-controller
+          template:
+            metadata:
+              labels:
+                app: notification-controller
+            spec:
+              serviceAccountName: flux-bootstrap
+              containers:
+                - name: manager
+                  image: ghcr.io/fluxcd/notification-controller:v1.5.0
+    - name: ark-stage-0-trigger
+      contents: |
+        apiVersion: kustomize.toolkit.fluxcd.io/v1
+        kind: Kustomization
+        metadata:
+          name: ark-stage-0-cni
+          namespace: flux-system
+        spec:
+          interval: 24h
+          retryInterval: 1m
+          timeout: 10m
+          wait: true
+          prune: true
+          path: ./bootstrap/stage-0-cni
+          sourceRef:
+            kind: GitRepository
+            name: ark-bootstrap
+          healthChecks:
+            - apiVersion: apps/v1
+              kind: Deployment
+              name: kube-ovn-controller
+              namespace: kube-system
+            - apiVersion: apps/v1
+              kind: DaemonSet
+              name: ovs-ovn
+              namespace: kube-system

@@ -1,0 +1,54 @@
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: ark-tenants
+  namespace: flux-system
+  annotations:
+    ark.cloudos.io/reconcile-mode: webhook-targeted
+spec:
+  dependsOn:
+    - name: ark-stage-3-ark-core
+  interval: 24h
+  retryInterval: 1m
+  prune: true
+  wait: false
+  path: ./tenants
+  sourceRef:
+    kind: GitRepository
+    name: ark-state-git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: ark-static-infra
+  namespace: flux-system
+  annotations:
+    ark.cloudos.io/reconcile-mode: release-gated
+    ark.cloudos.io/system-release-gate: core/system-release.yaml
+spec:
+  dependsOn:
+    - name: ark-stage-3-ark-core
+  interval: 24h
+  prune: false
+  wait: true
+  path: ./core
+  sourceRef:
+    kind: GitRepository
+    name: ark-state-git
+---
+apiVersion: notification.toolkit.fluxcd.io/v1
+kind: Receiver
+metadata:
+  name: ark-tenant-webhook
+  namespace: flux-system
+  annotations:
+    ark.cloudos.io/path-scope: tenants/
+spec:
+  type: generic
+  secretRef:
+    name: ark-webhook-token
+  resources:
+    - apiVersion: kustomize.toolkit.fluxcd.io/v1
+      kind: Kustomization
+      name: ark-tenants
+      namespace: flux-system

@@ -1,0 +1,10 @@
+_out/
+dist/
+*.iso
+*.raw
+*.raw.xz
+*.qcow2
+*.sha256
+*.ndjson
+/dagverify
+/dagverify.exe

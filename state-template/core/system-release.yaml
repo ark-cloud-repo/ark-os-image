@@ -1,0 +1,10 @@
+apiVersion: ark.cloudos.io/v1
+kind: SystemRelease
+metadata:
+  name: ark-system-release
+  namespace: ark-system
+spec:
+  version: "1.0.0"
+  talosVersion: v1.9.5
+  kubernetesVersion: v1.32.2
+  reconcilePolicy: release-bump-only

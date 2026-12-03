@@ -1,0 +1,45 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: ark-state-git
+  namespace: flux-system
+spec:
+  interval: 24h
+  url: http://ark-control-plane.ark-system.svc.cluster.local:8080/internal/git/state.git
+  ref:
+    branch: main
+  secretRef:
+    name: ark-git-internal-token
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ark-git-seed
+  namespace: ark-system
+  labels:
+    app: ark-git-seed
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ark-git-seed
+  template:
+    metadata:
+      labels:
+        app: ark-git-seed
+    spec:
+      containers:
+        - name: git-seed
+          image: ghcr.io/ark-cloud-os/ark-control-plane:latest
+          args:
+            - --seed-only
+          ports:
+            - containerPort: 8080
+              name: git-http
+          volumeMounts:
+            - name: state-git
+              mountPath: /var/lib/ark/state.git
+      volumes:
+        - name: state-git
+          persistentVolumeClaim:
+            claimName: ark-state-git-pvc
