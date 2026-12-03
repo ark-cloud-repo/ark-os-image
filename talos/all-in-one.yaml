@@ -31,7 +31,7 @@ machine:
     extraMounts:
       - destination: /etc/openvswitch
         type: bind
-        source: /etc/openvswitch
+        source: /var/lib/openvswitch/etc
         options:
           - bind
           - rshared

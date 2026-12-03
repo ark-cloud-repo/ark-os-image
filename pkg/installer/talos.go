@@ -162,7 +162,7 @@ func patchCreateMachineConfig(doc map[string]any, cfg InstallerConfig, secrets C
 	}
 	machine["kubelet"] = map[string]any{
 		"extraMounts": []map[string]any{
-			bindMount("/etc/openvswitch"),
+			bindMountSrc("/var/lib/openvswitch/etc", "/etc/openvswitch"),
 			bindMount("/var/run/openvswitch"),
 			bindMount("/var/log/openvswitch"),
 			bindMount("/etc/cni/net.d"),
@@ -391,10 +391,14 @@ spec:
 }
 
 func bindMount(path string) map[string]any {
+	return bindMountSrc(path, path)
+}
+
+func bindMountSrc(src, dst string) map[string]any {
 	return map[string]any{
-		"destination": path,
+		"destination": dst,
 		"type":        "bind",
-		"source":      path,
+		"source":      src,
 		"options":     []string{"bind", "rshared", "rw"},
 	}
 }

@@ -83,7 +83,7 @@ spec:
         limits:
           cpu: 500m
           memory: 256Mi
-    OPENVSWITCH_DIR: /etc/openvswitch
+    OPENVSWITCH_DIR: /var/lib/openvswitch/etc
     OVS_DIR: /var/run/openvswitch
     LOG_DIR: /var/log/openvswitch
     CNI_CONFIG_DIR: /etc/cni/net.d
