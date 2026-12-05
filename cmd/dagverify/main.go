@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,9 @@ import (
 )
 
 func main() {
+	fluxObsPath := flag.String("flux-observations", "", "path to captured real ClusterBringupSnapshot JSON array")
+	flag.Parse()
+
 	wd, err := os.Getwd()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "getwd: %v\n", err)
@@ -47,6 +51,20 @@ func main() {
 	}
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
+	bringupTLA := filepath.Join(root, "specs", "tla", "BootstrapBringup.tla")
+	bringupCfg := filepath.Join(root, "specs", "tla", "BootstrapBringup.cfg")
+	bringupTracePath := filepath.Join(tmpDir, "bootstrap_bringup.ndjson")
+	var bringupOut string
+	if *fluxObsPath != "" {
+		bringupOut, err = dagverify.RunBringupConformanceFromFluxFile(root, *fluxObsPath, bringupTLA, bringupCfg, bringupTracePath)
+	} else {
+		bringupOut, err = dagverify.RunBringupConformanceFromManifests(root, bringupTLA, bringupCfg, bringupTracePath)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "bringup conformance check failed: %v\n", err)
+		os.Exit(1)
+	}
+
 	tracePath := filepath.Join(tmpDir, "bootstrap_dag.ndjson")
 	out, err := dagverify.RunConformanceSequence(tlaPath, cfgPath, tracePath)
 	if err != nil {
@@ -54,5 +72,5 @@ func main() {
 		os.Exit(1)
 	}
 
-	fmt.Printf("Verified %d YAML files, Talos configs, Bootstrap DAG invariants, and everystate conform:\n%s", len(files), out)
+	fmt.Printf("Verified %d YAML files, Talos configs, Bootstrap DAG invariants, BootstrapBringup conform, and BootstrapDAG conform:\n%s\n%s", len(files), bringupOut, out)
 }

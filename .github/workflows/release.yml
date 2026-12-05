@@ -47,8 +47,12 @@ jobs:
       - name: Verify YAML, Talos configs, Bootstrap DAG & TLA+ conform
         working-directory: ark-os-image
         run: |
+          everystate -workers auto -config specs/tla/BootstrapBringup.cfg specs/tla/BootstrapBringup.tla
+          go vet ./...
           go test -count=1 -v ./...
           go run ./cmd/dagverify
+          go run ./cmd/dagverify --flux-observations specs/tla/traces/bringup_fresh_flux_observations.json
+          go run ./cmd/dagverify --flux-observations specs/tla/traces/bringup_v021_upgrade_observations.json
 
       - name: Resolve release tag
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
