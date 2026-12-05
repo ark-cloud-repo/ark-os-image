@@ -681,14 +681,12 @@ func verifyLeafAgainstRoots(rawB64 string, roots *x509.CertPool) error {
 }
 
 func verifyBringupTLS(secrets []K8sSecretObs, tlsProbe *TLSProbeObs, requirePresentedLeaf bool) (caTrusted bool, err error) {
-	var gitSecret, tlsSecret *K8sSecretObs
+	var gitSecret *K8sSecretObs
 	for i := range secrets {
 		s := &secrets[i]
 		if s.Metadata.Namespace == "flux-system" && s.Metadata.Name == "ark-git-internal-token" {
 			gitSecret = s
-		}
-		if s.Metadata.Namespace == "ark-system" && s.Metadata.Name == "ark-control-plane-tls" {
-			tlsSecret = s
+			break
 		}
 	}
 	if gitSecret == nil {
@@ -715,11 +713,6 @@ func verifyBringupTLS(secrets []K8sSecretObs, tlsProbe *TLSProbeObs, requirePres
 	if !hasCA {
 		return false, fmt.Errorf("ca.crt does not contain a CA certificate")
 	}
-	if tlsSecret != nil && strings.TrimSpace(tlsSecret.Data["tls.crt"]) != "" {
-		if err := verifyLeafAgainstRoots(tlsSecret.Data["tls.crt"], roots); err != nil {
-			return false, fmt.Errorf("secret ark-control-plane-tls: %w", err)
-		}
-	}
 	if requirePresentedLeaf {
 		const expectedSvcEndpoint = "ark-control-plane.ark-system.svc.cluster.local:8443"
 		const expectedSNI = "ark-control-plane.ark-system.svc.cluster.local"
@@ -735,6 +728,10 @@ func verifyBringupTLS(secrets []K8sSecretObs, tlsProbe *TLSProbeObs, requirePres
 		if strings.TrimSpace(tlsProbe.ServerName) != expectedSNI {
 			return false, fmt.Errorf("unexpected tlsProbe serverName %q (want %s)", tlsProbe.ServerName, expectedSNI)
 		}
+		if err := verifyLeafAgainstRoots(tlsProbe.PresentedLeafCrt, roots); err != nil {
+			return false, fmt.Errorf("tlsProbe presented leaf: %w", err)
+		}
+	} else if tlsProbe != nil && strings.TrimSpace(tlsProbe.PresentedLeafCrt) != "" {
 		if err := verifyLeafAgainstRoots(tlsProbe.PresentedLeafCrt, roots); err != nil {
 			return false, fmt.Errorf("tlsProbe presented leaf: %w", err)
 		}
