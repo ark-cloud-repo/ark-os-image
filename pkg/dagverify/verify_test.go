@@ -681,3 +681,162 @@ func copyDirTree(src, dst string) error {
 		return out.Close()
 	})
 }
+
+func TestTLSSyncLeafKeyOwnershipAndControlPlaneTLSListener(t *testing.T) {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd: %v", err)
+	}
+	root, err := FindRepoRoot(wd)
+	if err != nil {
+		t.Fatalf("FindRepoRoot: %v", err)
+	}
+	docs, err := ParseYAMLDocuments(filepath.Join(root, "bootstrap", "stage-3-ark-core", "ark-core.yaml"))
+	if err != nil {
+		t.Fatalf("ParseYAMLDocuments ark-core.yaml: %v", err)
+	}
+
+	var script string
+	var initUID any
+	var appNonRoot any
+	var appUID any
+	var appGID any
+	for _, doc := range docs {
+		if doc["kind"] == "Deployment" && nestedString(doc, "metadata", "name") == "ark-control-plane" {
+			for _, raw := range nestedSlice(doc, "spec", "template", "spec", "initContainers") {
+				if c, ok := raw.(map[string]any); ok && c["name"] == "tls-sync" {
+					if sc, ok := c["securityContext"].(map[string]any); ok {
+						initUID = sc["runAsUser"]
+					}
+					if cmdSlice, ok := c["command"].([]any); ok && len(cmdSlice) >= 4 {
+						script, _ = cmdSlice[3].(string)
+					}
+				}
+			}
+			for _, raw := range nestedSlice(doc, "spec", "template", "spec", "containers") {
+				if c, ok := raw.(map[string]any); ok && c["name"] == "ark-control-plane" {
+					if sc, ok := c["securityContext"].(map[string]any); ok {
+						appNonRoot = sc["runAsNonRoot"]
+						appUID = sc["runAsUser"]
+						appGID = sc["runAsGroup"]
+					}
+				}
+			}
+		}
+	}
+	if strings.TrimSpace(script) == "" {
+		t.Fatal("failed to extract tls-sync script")
+	}
+	if initUID != 0 {
+		t.Fatalf("expected tls-sync initContainer securityContext.runAsUser=0, got %v", initUID)
+	}
+	if appNonRoot != true || appUID != 65532 || appGID != 65532 {
+		t.Fatalf("expected ark-control-plane securityContext runAsNonRoot=true 65532:65532, got nonRoot=%v uid=%v gid=%v", appNonRoot, appUID, appGID)
+	}
+
+	tmp := t.TempDir()
+	secDir := filepath.Join(tmp, "sec")
+	pvcDir := filepath.Join(tmp, "pvc")
+	outDir := filepath.Join(tmp, "out")
+	binDir := filepath.Join(tmp, "bin")
+	chownLog := filepath.Join(tmp, "chown.log")
+	_ = os.MkdirAll(secDir, 0o755)
+	_ = os.MkdirAll(binDir, 0o755)
+
+	caPEM, caKeyPEM, chainPEM, keyPEM, _, _ := mustMakeTestCertChainWindow(t, 365*24*time.Hour, 90*24*time.Hour)
+	_ = os.WriteFile(filepath.Join(secDir, "tls.crt"), chainPEM, 0o644)
+	_ = os.WriteFile(filepath.Join(secDir, "tls.key"), keyPEM, 0o600)
+	_ = os.WriteFile(filepath.Join(secDir, "ca.crt"), caPEM, 0o644)
+	_ = os.WriteFile(filepath.Join(secDir, "ca.key"), caKeyPEM, 0o600)
+
+	fakeKubectl := "#!/bin/sh\nset -eu\nexit 0\n"
+	fakeID := "#!/bin/sh\nset -eu\necho 0\n"
+	fakeChown := "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$*\" >> \"${FAKE_CHOWN_LOG:?}\"\n"
+	_ = os.WriteFile(filepath.Join(binDir, "kubectl"), []byte(fakeKubectl), 0o755)
+	_ = os.WriteFile(filepath.Join(binDir, "id"), []byte(fakeID), 0o755)
+	_ = os.WriteFile(filepath.Join(binDir, "chown"), []byte(fakeChown), 0o755)
+
+	cmd := exec.Command("/bin/sh", "-eu", "-c", script)
+	cmd.Env = append(
+		os.Environ(),
+		"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"ARK_TLS_SECRET_DIR="+secDir,
+		"ARK_PVC_TLS_DIR="+pvcDir,
+		"ARK_OUT_TLS_DIR="+outDir,
+		"FAKE_CHOWN_LOG="+chownLog,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("tls-sync failed: %v\n%s", err, string(out))
+	}
+
+	chownRaw, err := os.ReadFile(chownLog)
+	if err != nil {
+		t.Fatalf("read chown log: %v", err)
+	}
+	wantChown := "65532:65532 " + filepath.Join(outDir, "tls.key")
+	if strings.TrimSpace(string(chownRaw)) != wantChown {
+		t.Fatalf("expected chown %q, got %q", wantChown, strings.TrimSpace(string(chownRaw)))
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "ca.key")); !os.IsNotExist(err) {
+		t.Fatalf("ca.key must never be copied to effective effective-tls output dir, err=%v", err)
+	}
+
+	pvcInfo, err := os.Stat(pvcDir)
+	if err != nil || pvcInfo.Mode().Perm() != 0o700 {
+		t.Fatalf("expected pvcDir 0700, got %v err=%v", pvcInfo.Mode().Perm(), err)
+	}
+	caKeyInfo, err := os.Stat(filepath.Join(pvcDir, "ca.key"))
+	if err != nil || caKeyInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("expected ca.key 0600, got %v err=%v", caKeyInfo.Mode().Perm(), err)
+	}
+	outKeyInfo, err := os.Stat(filepath.Join(outDir, "tls.key"))
+	if err != nil || outKeyInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("expected output tls.key 0600, got %v err=%v", outKeyInfo.Mode().Perm(), err)
+	}
+	outCrtInfo, err := os.Stat(filepath.Join(outDir, "tls.crt"))
+	if err != nil || outCrtInfo.Mode().Perm() != 0o644 {
+		t.Fatalf("expected output tls.crt 0644, got %v err=%v", outCrtInfo.Mode().Perm(), err)
+	}
+
+	cert, err := tls.LoadX509KeyPair(filepath.Join(outDir, "tls.crt"), filepath.Join(outDir, "tls.key"))
+	if err != nil {
+		t.Fatalf("LoadX509KeyPair from effective-tls: %v", err)
+	}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}})
+	if err != nil {
+		t.Fatalf("tls.Listen: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	doneCh := make(chan error, 1)
+	go func() {
+		conn, aErr := ln.Accept()
+		if aErr != nil {
+			doneCh <- aErr
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		if hErr := conn.(*tls.Conn).Handshake(); hErr != nil {
+			doneCh <- hErr
+			return
+		}
+		doneCh <- nil
+	}()
+
+	caOutRaw, _ := os.ReadFile(filepath.Join(outDir, "ca.crt"))
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(caOutRaw) {
+		t.Fatal("append ca.crt failed")
+	}
+	clientConn, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{
+		RootCAs:    roots,
+		ServerName: "ark-control-plane.ark-system.svc.cluster.local",
+	})
+	if err != nil {
+		t.Fatalf("tls.Dial with synced CA failed: %v", err)
+	}
+	_ = clientConn.Close()
+	if sErr := <-doneCh; sErr != nil {
+		t.Fatalf("server TLS handshake failed: %v", sErr)
+	}
+}

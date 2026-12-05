@@ -73,6 +73,8 @@ spec:
       initContainers:
         - name: tls-sync
           image: alpine/k8s:1.32.6
+          securityContext:
+            runAsUser: 0
           env:
             - name: ARK_NODE_IP
               valueFrom:
@@ -88,6 +90,8 @@ spec:
               OUT_TLS_DIR="${ARK_OUT_TLS_DIR:-/etc/ark/tls}"
               RENEW_BEFORE="${ARK_TLS_RENEW_BEFORE_SECS:-2592000}"
               mkdir -p "$OUT_TLS_DIR" "$PVC_TLS_DIR"
+              chmod 700 "$PVC_TLS_DIR"
+              chmod 755 "$OUT_TLS_DIR"
 
               leaf_sans() {
                 SANS="DNS:localhost,DNS:ark-control-plane,DNS:ark-control-plane.ark-system.svc,DNS:ark-control-plane.ark-system.svc.cluster.local,IP:127.0.0.1,IP:::1"
@@ -179,7 +183,13 @@ spec:
               cp "$PVC_TLS_DIR/tls.crt" "$OUT_TLS_DIR/tls.crt"
               cp "$PVC_TLS_DIR/tls.key" "$OUT_TLS_DIR/tls.key"
               cp "$PVC_TLS_DIR/ca.crt" "$OUT_TLS_DIR/ca.crt"
+              chmod 644 "$OUT_TLS_DIR/tls.crt" "$OUT_TLS_DIR/ca.crt"
               chmod 600 "$OUT_TLS_DIR/tls.key"
+              APP_UID="${ARK_CONTROL_PLANE_UID:-65532}"
+              APP_GID="${ARK_CONTROL_PLANE_GID:-65532}"
+              if [ "$(id -u)" = "0" ]; then
+                chown "${APP_UID}:${APP_GID}" "$OUT_TLS_DIR/tls.key"
+              fi
 
               CA_B64="$(base64 < "$OUT_TLS_DIR/ca.crt" | tr -d '\r\n')"
               if GET_OUT="$(kubectl -n flux-system get secret ark-git-internal-token -o jsonpath='{.data.ca\.crt}' 2>&1)"; then
@@ -213,6 +223,10 @@ spec:
       containers:
         - name: ark-control-plane
           image: ghcr.io/ark-cloud-repo/ark-control-plane:latest
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
           args:
             - --mode=kubernetes
             - --addr=:8443
