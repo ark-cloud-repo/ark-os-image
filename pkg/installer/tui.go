@@ -257,7 +257,19 @@ func promptLine(reader *bufio.Reader, w io.Writer, label, defaultVal string, req
 	}
 }
 
+var ErrPromptInterrupted = errors.New("password prompt interrupted")
+
+type secretReadResult struct {
+	line string
+	err  error
+}
+
 func promptSecretLine(r io.Reader, reader *bufio.Reader, w io.Writer, label, defaultVal string, required bool) (string, error) {
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+
+	restore := func() {}
 	if f, ok := r.(*os.File); ok {
 		if info, err := f.Stat(); err == nil && (info.Mode()&os.ModeCharDevice) != 0 {
 			savedRaw, err := runSttyFunc(f, "-g")
@@ -270,28 +282,13 @@ func promptSecretLine(r io.Reader, reader *bufio.Reader, w io.Writer, label, def
 			}
 
 			var restoreOnce sync.Once
-			restore := func() {
+			restore = func() {
 				restoreOnce.Do(func() {
 					_, _ = runSttyFunc(f, savedState)
 					_, _ = fmt.Fprintln(w)
 				})
 			}
-
-			sigCh := make(chan os.Signal, 1)
-			signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-			doneCh := make(chan struct{})
-			go func() {
-				select {
-				case <-sigCh:
-					restore()
-				case <-doneCh:
-				}
-			}()
-			defer func() {
-				close(doneCh)
-				signal.Stop(sigCh)
-				restore()
-			}()
+			defer restore()
 
 			if out, err := runSttyFunc(f, "-echo"); err != nil {
 				return "", fmt.Errorf("failed to disable TTY echo for password prompt: %w (%s)", err, strings.TrimSpace(string(out)))
@@ -300,13 +297,42 @@ func promptSecretLine(r io.Reader, reader *bufio.Reader, w io.Writer, label, def
 	}
 
 	for {
+		select {
+		case sig := <-sigCh:
+			restore()
+			return "", fmt.Errorf("%w (%s)", ErrPromptInterrupted, sig)
+		default:
+		}
+
 		if defaultVal != "" {
 			_, _ = fmt.Fprintf(w, "%s [configured]: ", label)
 		} else {
 			_, _ = fmt.Fprintf(w, "%s: ", label)
 		}
-		line, err := reader.ReadString('\n')
+
+		resCh := make(chan secretReadResult, 1)
+		go func() {
+			line, err := reader.ReadString('\n')
+			resCh <- secretReadResult{line: line, err: err}
+		}()
+
+		var line string
+		var err error
+		select {
+		case sig := <-sigCh:
+			restore()
+			return "", fmt.Errorf("%w (%s)", ErrPromptInterrupted, sig)
+		case res := <-resCh:
+			line, err = res.line, res.err
+		}
+
 		if err != nil && !errors.Is(err, io.EOF) {
+			select {
+			case sig := <-sigCh:
+				restore()
+				return "", fmt.Errorf("%w (%s)", ErrPromptInterrupted, sig)
+			default:
+			}
 			return "", err
 		}
 		val := strings.TrimSpace(line)

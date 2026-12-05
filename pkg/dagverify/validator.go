@@ -327,8 +327,11 @@ func pathContainsDirOrSubdir(base, candidate string) bool {
 func ValidateBootstrapDAG(repoRoot string) error {
 	bootstrapDir := filepath.Join(repoRoot, "bootstrap")
 	kustomizations := make(map[string]map[string]any)
+	kustomizationsByKey := make(map[string]map[string]any)
 	receivers := make(map[string]map[string]any)
 	gitRepos := make(map[string]map[string]any)
+	fluxRoles := make(map[string]map[string]any)
+	fluxRoleBindings := make(map[string]map[string]any)
 	hasPVC := make(map[string]bool)
 	hasSuspendedHelmRelease := make(map[string]bool)
 	childKustomizations := make(map[string][]string)
@@ -357,6 +360,7 @@ func ValidateBootstrapDAG(repoRoot string) error {
 			kind, _ := doc["kind"].(string)
 			meta := nestedMap(doc, "metadata")
 			name, _ := meta["name"].(string)
+			ns, _ := meta["namespace"].(string)
 
 			switch {
 			case kind == "Secret":
@@ -371,9 +375,15 @@ func ValidateBootstrapDAG(repoRoot string) error {
 				localPathNS = doc
 			case kind == "Deployment" && name == "ark-control-plane":
 				arkCoreDeploy = doc
+			case kind == "Role" && strings.HasPrefix(apiVer, "rbac.authorization.k8s.io/") && ns == "flux-system":
+				fluxRoles[name] = doc
+			case kind == "RoleBinding" && strings.HasPrefix(apiVer, "rbac.authorization.k8s.io/") && ns == "flux-system":
+				fluxRoleBindings[name] = doc
 			case kind == "Kustomization" && strings.HasPrefix(apiVer, "kustomize.toolkit.fluxcd.io/"):
 				kustomizations[name] = doc
-				childKustomizations[relDir] = append(childKustomizations[relDir], name)
+				ksKey := kustomizationKey(ns, name)
+				kustomizationsByKey[ksKey] = doc
+				childKustomizations[relDir] = append(childKustomizations[relDir], ksKey)
 			case kind == "Receiver" && strings.HasPrefix(apiVer, "notification.toolkit.fluxcd.io/"):
 				receivers[name] = doc
 			case kind == "GitRepository" && strings.HasPrefix(apiVer, "source.toolkit.fluxcd.io/"):
@@ -450,7 +460,7 @@ func ValidateBootstrapDAG(repoRoot string) error {
 		}
 	}
 
-	if err := validateKustomizationWaitAndCycles(kustomizations, hasPVC, hasSuspendedHelmRelease, childKustomizations); err != nil {
+	if err := validateKustomizationWaitAndCycles(kustomizationsByKey, hasPVC, hasSuspendedHelmRelease, childKustomizations); err != nil {
 		return err
 	}
 
@@ -471,7 +481,7 @@ func ValidateBootstrapDAG(repoRoot string) error {
 		}
 	}
 
-	if err := validateControlPlaneTLSManifest(arkCoreDeploy); err != nil {
+	if err := validateControlPlaneTLSManifest(arkCoreDeploy, fluxRoles["ark-git-ca-sync"], fluxRoleBindings["ark-git-ca-sync"]); err != nil {
 		return err
 	}
 
@@ -539,61 +549,74 @@ func ValidateBootstrapDAG(repoRoot string) error {
 	return nil
 }
 
+func kustomizationKey(ns, name string) string {
+	trimmedNS := strings.TrimSpace(ns)
+	if trimmedNS == "" {
+		trimmedNS = "flux-system"
+	}
+	return trimmedNS + "/" + strings.TrimSpace(name)
+}
+
 func validateKustomizationWaitAndCycles(
-	kustomizations map[string]map[string]any,
+	kustomizationsByKey map[string]map[string]any,
 	hasPVC map[string]bool,
 	hasSuspendedHelmRelease map[string]bool,
 	childKustomizations map[string][]string,
 ) error {
-	names := make([]string, 0, len(kustomizations))
-	for name := range kustomizations {
-		names = append(names, name)
+	keys := make([]string, 0, len(kustomizationsByKey))
+	for ksKey := range kustomizationsByKey {
+		keys = append(keys, ksKey)
 	}
-	sort.Strings(names)
+	sort.Strings(keys)
 
-	edges := make(map[string][]string, len(kustomizations))
-	for _, ksName := range names {
-		doc := kustomizations[ksName]
-		for _, dep := range dependencyNames(doc) {
-			edges[ksName] = append(edges[ksName], dep)
+	edges := make(map[string][]string, len(kustomizationsByKey))
+	for _, ksKey := range keys {
+		doc := kustomizationsByKey[ksKey]
+		ksNS, _, _ := strings.Cut(ksKey, "/")
+		for _, depKey := range dependencyKeys(doc, ksNS) {
+			edges[ksKey] = append(edges[ksKey], depKey)
 		}
+
 		waitVal, hasWait := nestedBool(doc, "spec", "wait")
-		if !hasWait || !waitVal {
-			continue
-		}
-		normPath := normalizeBootstrapRelPath(nestedString(doc, "spec", "path"))
-		srcName := nestedString(doc, "spec", "sourceRef", "name")
-		if srcName != "ark-bootstrap" && !strings.HasPrefix(normPath, "./bootstrap") {
-			continue
-		}
-		for dir, flag := range hasPVC {
-			if flag && pathContainsDirOrSubdir(normPath, dir) {
-				return fmt.Errorf("Kustomization %s sets wait=true on path %s containing PersistentVolumeClaim (%s)", ksName, normPath, dir)
-			}
-		}
-		for dir, flag := range hasSuspendedHelmRelease {
-			if flag && pathContainsDirOrSubdir(normPath, dir) {
-				return fmt.Errorf("Kustomization %s sets wait=true on path %s containing suspended HelmRelease (%s)", ksName, normPath, dir)
-			}
-		}
-		var childDirs []string
-		for dir := range childKustomizations {
-			if pathContainsDirOrSubdir(normPath, dir) {
-				childDirs = append(childDirs, dir)
-			}
-		}
-		sort.Strings(childDirs)
-		for _, dir := range childDirs {
-			for _, childKS := range childKustomizations[dir] {
-				if childKS != ksName {
-					return fmt.Errorf("Kustomization %s sets wait=true on path %s containing child Kustomization %s", ksName, normPath, childKS)
+		if hasWait && waitVal {
+			normPath := normalizeBootstrapRelPath(nestedString(doc, "spec", "path"))
+			srcName := nestedString(doc, "spec", "sourceRef", "name")
+			if srcName == "ark-bootstrap" || strings.HasPrefix(normPath, "./bootstrap") {
+				for dir, flag := range hasPVC {
+					if flag && pathContainsDirOrSubdir(normPath, dir) {
+						return fmt.Errorf("Kustomization %s sets wait=true on path %s containing PersistentVolumeClaim (%s)", ksKey, normPath, dir)
+					}
+				}
+				for dir, flag := range hasSuspendedHelmRelease {
+					if flag && pathContainsDirOrSubdir(normPath, dir) {
+						return fmt.Errorf("Kustomization %s sets wait=true on path %s containing suspended HelmRelease (%s)", ksKey, normPath, dir)
+					}
+				}
+				var childDirs []string
+				for dir := range childKustomizations {
+					if pathContainsDirOrSubdir(normPath, dir) {
+						childDirs = append(childDirs, dir)
+					}
+				}
+				sort.Strings(childDirs)
+				for _, dir := range childDirs {
+					for _, childKey := range childKustomizations[dir] {
+						if childKey != ksKey {
+							return fmt.Errorf("Kustomization %s sets wait=true on path %s containing child Kustomization %s", ksKey, normPath, childKey)
+						}
+					}
 				}
 			}
+			continue
+		}
+
+		for _, hcKey := range healthCheckKustomizationKeys(doc, ksNS) {
+			edges[ksKey] = append(edges[ksKey], hcKey)
 		}
 	}
 
-	for _, ksName := range names {
-		doc := kustomizations[ksName]
+	for _, ksKey := range keys {
+		doc := kustomizationsByKey[ksKey]
 		waitVal, hasWait := nestedBool(doc, "spec", "wait")
 		if !hasWait || !waitVal {
 			continue
@@ -605,9 +628,9 @@ func validateKustomizationWaitAndCycles(
 		}
 		for dir, children := range childKustomizations {
 			if pathContainsDirOrSubdir(normPath, dir) {
-				for _, childKS := range children {
-					if childKS != ksName {
-						edges[ksName] = append(edges[ksName], childKS)
+				for _, childKey := range children {
+					if childKey != ksKey {
+						edges[ksKey] = append(edges[ksKey], childKey)
 					}
 				}
 			}
@@ -619,7 +642,7 @@ func validateKustomizationWaitAndCycles(
 		visiting  = 1
 		visited   = 2
 	)
-	state := make(map[string]int, len(kustomizations))
+	state := make(map[string]int, len(kustomizationsByKey))
 	var dfs func(node string, stack []string) error
 	dfs = func(node string, stack []string) error {
 		switch state[node] {
@@ -640,15 +663,15 @@ func validateKustomizationWaitAndCycles(
 		state[node] = visited
 		return nil
 	}
-	for _, ksName := range names {
-		if err := dfs(ksName, nil); err != nil {
+	for _, ksKey := range keys {
+		if err := dfs(ksKey, nil); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func validateControlPlaneTLSManifest(deploy map[string]any) error {
+func validateControlPlaneTLSManifest(deploy, caRole, caRoleBinding map[string]any) error {
 	if deploy == nil {
 		return fmt.Errorf("missing Deployment ark-control-plane")
 	}
@@ -685,16 +708,139 @@ func validateControlPlaneTLSManifest(deploy map[string]any) error {
 	if tlsVolName == "" {
 		return fmt.Errorf("ark-control-plane container missing volumeMount at /etc/ark/tls")
 	}
+
+	volumesByName := make(map[string]map[string]any)
 	for _, raw := range nestedSlice(podSpec, "volumes") {
 		if v, ok := raw.(map[string]any); ok {
-			if vn, _ := v["name"].(string); vn == tlsVolName {
-				if secName := nestedString(v, "secret", "secretName"); secName == "ark-control-plane-tls" {
-					return nil
-				}
+			if vn, _ := v["name"].(string); vn != "" {
+				volumesByName[vn] = v
 			}
 		}
 	}
-	return fmt.Errorf("Deployment ark-control-plane volume %q must bind secret ark-control-plane-tls", tlsVolName)
+
+	mainVol := volumesByName[tlsVolName]
+	if mainVol == nil {
+		return fmt.Errorf("Deployment ark-control-plane missing volume %q", tlsVolName)
+	}
+	_, isEmptyDir := mainVol["emptyDir"].(map[string]any)
+	if !isEmptyDir {
+		return fmt.Errorf("Deployment ark-control-plane volume %q must use emptyDir synced by initContainer tls-sync", tlsVolName)
+	}
+
+	secretVol := volumesByName["control-plane-tls"]
+	if secretVol == nil || nestedString(secretVol, "secret", "secretName") != "ark-control-plane-tls" {
+		return fmt.Errorf("Deployment ark-control-plane missing volume control-plane-tls referencing secret ark-control-plane-tls")
+	}
+	if opt, ok := nestedBool(secretVol, "secret", "optional"); !ok || !opt {
+		return fmt.Errorf("Deployment ark-control-plane volume control-plane-tls must set secret.optional=true for v0.2.1 upgrade compatibility")
+	}
+
+	var syncInit map[string]any
+	for _, raw := range nestedSlice(podSpec, "initContainers") {
+		if c, ok := raw.(map[string]any); ok {
+			if n, _ := c["name"].(string); n == "tls-sync" {
+				syncInit = c
+				break
+			}
+		}
+	}
+	if syncInit == nil {
+		return fmt.Errorf("Deployment ark-control-plane missing initContainer tls-sync")
+	}
+	initMounts := make(map[string]bool)
+	for _, raw := range nestedSlice(syncInit, "volumeMounts") {
+		if m, ok := raw.(map[string]any); ok {
+			if vn, _ := m["name"].(string); vn != "" {
+				initMounts[vn] = true
+			}
+		}
+	}
+	for _, reqVol := range []string{"control-plane-tls", "state-git", tlsVolName} {
+		if !initMounts[reqVol] {
+			return fmt.Errorf("initContainer tls-sync missing volumeMount %s", reqVol)
+		}
+	}
+	var cmdJoined strings.Builder
+	for _, raw := range nestedSlice(syncInit, "command") {
+		if s, ok := raw.(string); ok {
+			cmdJoined.WriteString(s)
+			cmdJoined.WriteByte('\n')
+		}
+	}
+	cmdStr := cmdJoined.String()
+	if !strings.Contains(cmdStr, "ark-git-internal-token") || !strings.Contains(cmdStr, "ca.crt") {
+		return fmt.Errorf("initContainer tls-sync must sync ca.crt into flux-system/ark-git-internal-token")
+	}
+
+	if err := validateGitCASyncRBAC(caRole, caRoleBinding); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateGitCASyncRBAC(roleDoc, bindingDoc map[string]any) error {
+	if roleDoc == nil {
+		return fmt.Errorf("missing Role flux-system/ark-git-ca-sync for tls-sync Flux CA patch")
+	}
+	rules := nestedSlice(roleDoc, "rules")
+	if len(rules) == 0 {
+		return fmt.Errorf("Role flux-system/ark-git-ca-sync must define least-privilege rules")
+	}
+	seenGet := false
+	seenPatch := false
+	for _, raw := range rules {
+		rule, ok := raw.(map[string]any)
+		if !ok {
+			return fmt.Errorf("Role flux-system/ark-git-ca-sync invalid rule entry")
+		}
+		resSet := stringSetFromSlice(sliceFromMap(rule, "resources"))
+		if len(resSet) != 1 || !resSet["secrets"] {
+			return fmt.Errorf("Role flux-system/ark-git-ca-sync resources must be strictly [secrets]")
+		}
+		nameSet := stringSetFromSlice(sliceFromMap(rule, "resourceNames"))
+		if len(nameSet) != 1 || !nameSet["ark-git-internal-token"] {
+			return fmt.Errorf("Role flux-system/ark-git-ca-sync resourceNames must be strictly [ark-git-internal-token]")
+		}
+		for _, v := range sliceFromMap(rule, "verbs") {
+			vs, _ := v.(string)
+			switch vs {
+			case "get":
+				seenGet = true
+			case "patch":
+				seenPatch = true
+			default:
+				return fmt.Errorf("Role flux-system/ark-git-ca-sync forbids verb %q", vs)
+			}
+		}
+	}
+	if !seenGet || !seenPatch {
+		return fmt.Errorf("Role flux-system/ark-git-ca-sync must allow get and patch")
+	}
+
+	if bindingDoc == nil {
+		return fmt.Errorf("missing RoleBinding flux-system/ark-git-ca-sync")
+	}
+	if nestedString(bindingDoc, "roleRef", "kind") != "Role" || nestedString(bindingDoc, "roleRef", "name") != "ark-git-ca-sync" {
+		return fmt.Errorf("RoleBinding flux-system/ark-git-ca-sync must reference Role/ark-git-ca-sync")
+	}
+	bound := false
+	for _, raw := range nestedSlice(bindingDoc, "subjects") {
+		if sub, ok := raw.(map[string]any); ok {
+			if sub["kind"] == "ServiceAccount" && sub["name"] == "ark-control-plane" && sub["namespace"] == "ark-system" {
+				bound = true
+				break
+			}
+		}
+	}
+	if !bound {
+		return fmt.Errorf("RoleBinding flux-system/ark-git-ca-sync must bind ServiceAccount ark-system/ark-control-plane")
+	}
+	return nil
+}
+
+func sliceFromMap(m map[string]any, key string) []any {
+	val, _ := m[key].([]any)
+	return val
 }
 
 func validateStateTemplate(repoRoot string) error {
@@ -767,6 +913,43 @@ func dependencyNames(doc map[string]any) []string {
 			if n, ok := m["name"].(string); ok && n != "" {
 				out = append(out, n)
 			}
+		}
+	}
+	return out
+}
+
+func dependencyKeys(doc map[string]any, defaultNS string) []string {
+	var out []string
+	for _, item := range nestedSlice(doc, "spec", "dependsOn") {
+		if m, ok := item.(map[string]any); ok {
+			n, _ := m["name"].(string)
+			ns, _ := m["namespace"].(string)
+			if strings.TrimSpace(n) == "" {
+				continue
+			}
+			if strings.TrimSpace(ns) == "" {
+				ns = defaultNS
+			}
+			out = append(out, kustomizationKey(ns, n))
+		}
+	}
+	return out
+}
+
+func healthCheckKustomizationKeys(doc map[string]any, defaultNS string) []string {
+	var out []string
+	for _, item := range nestedSlice(doc, "spec", "healthChecks") {
+		if m, ok := item.(map[string]any); ok {
+			kind, _ := m["kind"].(string)
+			n, _ := m["name"].(string)
+			ns, _ := m["namespace"].(string)
+			if !strings.EqualFold(strings.TrimSpace(kind), "Kustomization") || strings.TrimSpace(n) == "" {
+				continue
+			}
+			if strings.TrimSpace(ns) == "" {
+				ns = defaultNS
+			}
+			out = append(out, kustomizationKey(ns, n))
 		}
 	}
 	return out

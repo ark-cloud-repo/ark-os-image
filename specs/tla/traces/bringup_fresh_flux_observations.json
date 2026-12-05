@@ -1,0 +1,664 @@
+[
+  {
+    "capturedAt": "2026-12-05T09:00:01Z",
+    "kustomizations": [
+      {
+        "metadata": {
+          "name": "ark-stage-0-cni",
+          "namespace": "flux-system"
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True"
+            }
+          ]
+        }
+      }
+    ],
+    "deployments": [
+      {
+        "metadata": {
+          "name": "local-path-provisioner",
+          "namespace": "local-path-storage"
+        },
+        "spec": {
+          "replicas": 1
+        },
+        "status": {
+          "replicas": 1,
+          "readyReplicas": 0
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-control-plane",
+          "namespace": "ark-system"
+        },
+        "spec": {
+          "replicas": 1
+        },
+        "status": {
+          "replicas": 1,
+          "readyReplicas": 0
+        }
+      }
+    ],
+    "pvcs": [
+      {
+        "metadata": {
+          "name": "ark-state-git",
+          "namespace": "ark-system"
+        },
+        "status": {
+          "phase": "Pending"
+        }
+      }
+    ],
+    "secrets": [
+      {
+        "metadata": {
+          "name": "ark-git-internal-token",
+          "namespace": "flux-system"
+        },
+        "data": {
+          "ca.crt": "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJvekNDQVVxZ0F3SUJBZ0lVZG9YZU0zb2FxdkVsSjUwZzE5M0p6d0JUWUFvd0NnWUlLb1pJemowRUF3SXcKTURFWE1CVUdBMVVFQXd3T1lYSnJMV05zZFhOMFpYSXRZMkV4RlRBVEJnTlZCQW9NREdGeWF5MWpiRzkxWkMxdgpjekFlRncweU5qRXlNRFV4TVRRNE1qbGFGdzB6TmpFeU1ESXhNVFE0TWpsYU1EQXhGekFWQmdOVkJBTU1EbUZ5CmF5MWpiSFZ6ZEdWeUxXTmhNUlV3RXdZRFZRUUtEQXhoY21zdFkyeHZkV1F0YjNNd1dUQVRCZ2NxaGtqT1BRSUIKQmdncWhrak9QUU1CQndOQ0FBUThiaThSSlF4ZnEra25LbUJiTnVLQzJIOGdRTmpibW0xNmc2dm1qd0hDM1hQQQpoMm8vMTUxaTUzcVpSUHc0bTVsTzFzVFJ1QnBTMFgxZlp2OG5yZHh3bzBJd1FEQVBCZ05WSFJNQkFmOEVCVEFECkFRSC9NQTRHQTFVZER3RUIvd1FFQXdJQkJqQWRCZ05WSFE0RUZnUVVQbFFONVhlWUphZGNHOW8vSGpvMmdaOEsKNWNzd0NnWUlLb1pJemowRUF3SURSd0F3UkFJZ2N2U0o3NHY0MUQ5S1Q2ejB4cTE4UXk1RkRraXJkRFBRN2l1bQpLc3g1UXNrQ0lHbEVNZTlXai9qL2VQQUdXdTBTb0VCYy9EaGFKUWovdlFWVGRMU01YV1FxCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K"
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-control-plane-tls",
+          "namespace": "ark-system"
+        },
+        "data": {
+          "tls.crt": "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUNYVENDQWdPZ0F3SUJBZ0lVT0F6ZXJ3Umhma3FYTThMSVNkbGV6b1lLbzMwd0NnWUlLb1pJemowRUF3SXcKTURFWE1CVUdBMVVFQXd3T1lYSnJMV05zZFhOMFpYSXRZMkV4RlRBVEJnTlZCQW9NREdGeWF5MWpiRzkxWkMxdgpjekFlRncweU5qRXlNRFV4TVRRNE1qbGFGdzB6TVRFeU1EUXhNVFE0TWpsYU1ETXhHakFZQmdOVkJBTU1FV0Z5CmF5MWpiMjUwY205c0xYQnNZVzVsTVJVd0V3WURWUVFLREF4aGNtc3RZMnh2ZFdRdGIzTXdXVEFUQmdjcWhrak8KUFFJQkJnZ3Foa2pPUFFNQkJ3TkNBQVJTUk5XNXNNY3Fjb2lzcWdKb3duaWlzbmRvN3F2TlhvamdDVDVyNnp5cwpxN2NJYXp6UEdlSXBMUXVnZjBHTVFpVktUMk9ET3RwbHR5VmdxYkRPemhHcW80SDNNSUgwTUF3R0ExVWRFd0VCCi93UUNNQUF3RGdZRFZSMFBBUUgvQkFRREFnV2dNQk1HQTFVZEpRUU1NQW9HQ0NzR0FRVUZCd01CTUg4R0ExVWQKRVFSNE1IYUNDV3h2WTJGc2FHOXpkSUlSWVhKckxXTnZiblJ5YjJ3dGNHeGhibVdDSUdGeWF5MWpiMjUwY205cwpMWEJzWVc1bExtRnlheTF6ZVhOMFpXMHVjM1pqZ2k1aGNtc3RZMjl1ZEhKdmJDMXdiR0Z1WlM1aGNtc3RjM2x6CmRHVnRMbk4yWXk1amJIVnpkR1Z5TG14dlkyRnNod1IvQUFBQk1CMEdBMVVkRGdRV0JCVC9TdkhDek9uczFXOG0KMW1FSFNuU3BnUnVqdHpBZkJnTlZIU01FR0RBV2dCUStWQTNsZDVnbHAxd2IyajhlT2phQm53cmx5ekFLQmdncQpoa2pPUFFRREFnTklBREJGQWlFQTZVMEZqVzEvWXhrd2tNQXVwdk96UExIaUNpclhYS2l0L1JiUWFvcXBLS1FDCklGWUJmeWt3VnZKakJQNHV4VWU5SllLWU8zZHVYTjFjaURNTW95Mnk5Z25sCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0KLS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJvekNDQVVxZ0F3SUJBZ0lVZG9YZU0zb2FxdkVsSjUwZzE5M0p6d0JUWUFvd0NnWUlLb1pJemowRUF3SXcKTURFWE1CVUdBMVVFQXd3T1lYSnJMV05zZFhOMFpYSXRZMkV4RlRBVEJnTlZCQW9NREdGeWF5MWpiRzkxWkMxdgpjekFlRncweU5qRXlNRFV4TVRRNE1qbGFGdzB6TmpFeU1ESXhNVFE0TWpsYU1EQXhGekFWQmdOVkJBTU1EbUZ5CmF5MWpiSFZ6ZEdWeUxXTmhNUlV3RXdZRFZRUUtEQXhoY21zdFkyeHZkV1F0YjNNd1dUQVRCZ2NxaGtqT1BRSUIKQmdncWhrak9QUU1CQndOQ0FBUThiaThSSlF4ZnEra25LbUJiTnVLQzJIOGdRTmpibW0xNmc2dm1qd0hDM1hQQQpoMm8vMTUxaTUzcVpSUHc0bTVsTzFzVFJ1QnBTMFgxZlp2OG5yZHh3bzBJd1FEQVBCZ05WSFJNQkFmOEVCVEFECkFRSC9NQTRHQTFVZER3RUIvd1FFQXdJQkJqQWRCZ05WSFE0RUZnUVVQbFFONVhlWUphZGNHOW8vSGpvMmdaOEsKNWNzd0NnWUlLb1pJemowRUF3SURSd0F3UkFJZ2N2U0o3NHY0MUQ5S1Q2ejB4cTE4UXk1RkRraXJkRFBRN2l1bQpLc3g1UXNrQ0lHbEVNZTlXai9qL2VQQUdXdTBTb0VCYy9EaGFKUWovdlFWVGRMU01YV1FxCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K"
+        }
+      }
+    ]
+  },
+  {
+    "capturedAt": "2026-12-05T09:00:25Z",
+    "kustomizations": [
+      {
+        "metadata": {
+          "name": "ark-stage-0-cni",
+          "namespace": "flux-system"
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True"
+            }
+          ]
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-stage-1-csi-git",
+          "namespace": "flux-system"
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True"
+            }
+          ]
+        }
+      }
+    ],
+    "deployments": [
+      {
+        "metadata": {
+          "name": "local-path-provisioner",
+          "namespace": "local-path-storage"
+        },
+        "spec": {
+          "replicas": 1
+        },
+        "status": {
+          "replicas": 1,
+          "readyReplicas": 1
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-control-plane",
+          "namespace": "ark-system"
+        },
+        "spec": {
+          "replicas": 1
+        },
+        "status": {
+          "replicas": 1,
+          "readyReplicas": 0
+        }
+      }
+    ],
+    "pvcs": [
+      {
+        "metadata": {
+          "name": "ark-state-git",
+          "namespace": "ark-system"
+        },
+        "status": {
+          "phase": "Pending"
+        }
+      }
+    ]
+  },
+  {
+    "capturedAt": "2026-12-05T09:01:05Z",
+    "kustomizations": [
+      {
+        "metadata": {
+          "name": "ark-stage-0-cni",
+          "namespace": "flux-system"
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True"
+            }
+          ]
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-stage-1-csi-git",
+          "namespace": "flux-system"
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True"
+            }
+          ]
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-stage-2-kubevirt",
+          "namespace": "flux-system"
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True"
+            }
+          ]
+        }
+      }
+    ],
+    "deployments": [
+      {
+        "metadata": {
+          "name": "local-path-provisioner",
+          "namespace": "local-path-storage"
+        },
+        "spec": {
+          "replicas": 1
+        },
+        "status": {
+          "replicas": 1,
+          "readyReplicas": 1
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-control-plane",
+          "namespace": "ark-system"
+        },
+        "spec": {
+          "replicas": 1
+        },
+        "status": {
+          "replicas": 1,
+          "readyReplicas": 0
+        }
+      }
+    ],
+    "pvcs": [
+      {
+        "metadata": {
+          "name": "ark-state-git",
+          "namespace": "ark-system"
+        },
+        "status": {
+          "phase": "Pending"
+        }
+      }
+    ]
+  },
+  {
+    "capturedAt": "2026-12-05T09:01:20Z",
+    "kustomizations": [
+      {
+        "metadata": {
+          "name": "ark-stage-0-cni",
+          "namespace": "flux-system"
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True"
+            }
+          ]
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-stage-1-csi-git",
+          "namespace": "flux-system"
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True"
+            }
+          ]
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-stage-2-kubevirt",
+          "namespace": "flux-system"
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True"
+            }
+          ]
+        }
+      }
+    ],
+    "deployments": [
+      {
+        "metadata": {
+          "name": "local-path-provisioner",
+          "namespace": "local-path-storage"
+        },
+        "spec": {
+          "replicas": 1
+        },
+        "status": {
+          "replicas": 1,
+          "readyReplicas": 1
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-control-plane",
+          "namespace": "ark-system"
+        },
+        "spec": {
+          "replicas": 1
+        },
+        "status": {
+          "replicas": 1,
+          "readyReplicas": 0
+        }
+      }
+    ],
+    "pvcs": [
+      {
+        "metadata": {
+          "name": "ark-state-git",
+          "namespace": "ark-system"
+        },
+        "status": {
+          "phase": "Bound"
+        }
+      }
+    ],
+    "secrets": [
+      {
+        "metadata": {
+          "name": "ark-git-internal-token",
+          "namespace": "flux-system"
+        },
+        "data": {
+          "ca.crt": "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJvekNDQVVxZ0F3SUJBZ0lVZG9YZU0zb2FxdkVsSjUwZzE5M0p6d0JUWUFvd0NnWUlLb1pJemowRUF3SXcKTURFWE1CVUdBMVVFQXd3T1lYSnJMV05zZFhOMFpYSXRZMkV4RlRBVEJnTlZCQW9NREdGeWF5MWpiRzkxWkMxdgpjekFlRncweU5qRXlNRFV4TVRRNE1qbGFGdzB6TmpFeU1ESXhNVFE0TWpsYU1EQXhGekFWQmdOVkJBTU1EbUZ5CmF5MWpiSFZ6ZEdWeUxXTmhNUlV3RXdZRFZRUUtEQXhoY21zdFkyeHZkV1F0YjNNd1dUQVRCZ2NxaGtqT1BRSUIKQmdncWhrak9QUU1CQndOQ0FBUThiaThSSlF4ZnEra25LbUJiTnVLQzJIOGdRTmpibW0xNmc2dm1qd0hDM1hQQQpoMm8vMTUxaTUzcVpSUHc0bTVsTzFzVFJ1QnBTMFgxZlp2OG5yZHh3bzBJd1FEQVBCZ05WSFJNQkFmOEVCVEFECkFRSC9NQTRHQTFVZER3RUIvd1FFQXdJQkJqQWRCZ05WSFE0RUZnUVVQbFFONVhlWUphZGNHOW8vSGpvMmdaOEsKNWNzd0NnWUlLb1pJemowRUF3SURSd0F3UkFJZ2N2U0o3NHY0MUQ5S1Q2ejB4cTE4UXk1RkRraXJkRFBRN2l1bQpLc3g1UXNrQ0lHbEVNZTlXai9qL2VQQUdXdTBTb0VCYy9EaGFKUWovdlFWVGRMU01YV1FxCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K"
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-control-plane-tls",
+          "namespace": "ark-system"
+        },
+        "data": {
+          "tls.crt": "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUNYVENDQWdPZ0F3SUJBZ0lVT0F6ZXJ3Umhma3FYTThMSVNkbGV6b1lLbzMwd0NnWUlLb1pJemowRUF3SXcKTURFWE1CVUdBMVVFQXd3T1lYSnJMV05zZFhOMFpYSXRZMkV4RlRBVEJnTlZCQW9NREdGeWF5MWpiRzkxWkMxdgpjekFlRncweU5qRXlNRFV4TVRRNE1qbGFGdzB6TVRFeU1EUXhNVFE0TWpsYU1ETXhHakFZQmdOVkJBTU1FV0Z5CmF5MWpiMjUwY205c0xYQnNZVzVsTVJVd0V3WURWUVFLREF4aGNtc3RZMnh2ZFdRdGIzTXdXVEFUQmdjcWhrak8KUFFJQkJnZ3Foa2pPUFFNQkJ3TkNBQVJTUk5XNXNNY3Fjb2lzcWdKb3duaWlzbmRvN3F2TlhvamdDVDVyNnp5cwpxN2NJYXp6UEdlSXBMUXVnZjBHTVFpVktUMk9ET3RwbHR5VmdxYkRPemhHcW80SDNNSUgwTUF3R0ExVWRFd0VCCi93UUNNQUF3RGdZRFZSMFBBUUgvQkFRREFnV2dNQk1HQTFVZEpRUU1NQW9HQ0NzR0FRVUZCd01CTUg4R0ExVWQKRVFSNE1IYUNDV3h2WTJGc2FHOXpkSUlSWVhKckxXTnZiblJ5YjJ3dGNHeGhibVdDSUdGeWF5MWpiMjUwY205cwpMWEJzWVc1bExtRnlheTF6ZVhOMFpXMHVjM1pqZ2k1aGNtc3RZMjl1ZEhKdmJDMXdiR0Z1WlM1aGNtc3RjM2x6CmRHVnRMbk4yWXk1amJIVnpkR1Z5TG14dlkyRnNod1IvQUFBQk1CMEdBMVVkRGdRV0JCVC9TdkhDek9uczFXOG0KMW1FSFNuU3BnUnVqdHpBZkJnTlZIU01FR0RBV2dCUStWQTNsZDVnbHAxd2IyajhlT2phQm53cmx5ekFLQmdncQpoa2pPUFFRREFnTklBREJGQWlFQTZVMEZqVzEvWXhrd2tNQXVwdk96UExIaUNpclhYS2l0L1JiUWFvcXBLS1FDCklGWUJmeWt3VnZKakJQNHV4VWU5SllLWU8zZHVYTjFjaURNTW95Mnk5Z25sCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0KLS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJvekNDQVVxZ0F3SUJBZ0lVZG9YZU0zb2FxdkVsSjUwZzE5M0p6d0JUWUFvd0NnWUlLb1pJemowRUF3SXcKTURFWE1CVUdBMVVFQXd3T1lYSnJMV05zZFhOMFpYSXRZMkV4RlRBVEJnTlZCQW9NREdGeWF5MWpiRzkxWkMxdgpjekFlRncweU5qRXlNRFV4TVRRNE1qbGFGdzB6TmpFeU1ESXhNVFE0TWpsYU1EQXhGekFWQmdOVkJBTU1EbUZ5CmF5MWpiSFZ6ZEdWeUxXTmhNUlV3RXdZRFZRUUtEQXhoY21zdFkyeHZkV1F0YjNNd1dUQVRCZ2NxaGtqT1BRSUIKQmdncWhrak9QUU1CQndOQ0FBUThiaThSSlF4ZnEra25LbUJiTnVLQzJIOGdRTmpibW0xNmc2dm1qd0hDM1hQQQpoMm8vMTUxaTUzcVpSUHc0bTVsTzFzVFJ1QnBTMFgxZlp2OG5yZHh3bzBJd1FEQVBCZ05WSFJNQkFmOEVCVEFECkFRSC9NQTRHQTFVZER3RUIvd1FFQXdJQkJqQWRCZ05WSFE0RUZnUVVQbFFONVhlWUphZGNHOW8vSGpvMmdaOEsKNWNzd0NnWUlLb1pJemowRUF3SURSd0F3UkFJZ2N2U0o3NHY0MUQ5S1Q2ejB4cTE4UXk1RkRraXJkRFBRN2l1bQpLc3g1UXNrQ0lHbEVNZTlXai9qL2VQQUdXdTBTb0VCYy9EaGFKUWovdlFWVGRMU01YV1FxCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K"
+        }
+      }
+    ]
+  },
+  {
+    "capturedAt": "2026-12-05T09:01:55Z",
+    "kustomizations": [
+      {
+        "metadata": {
+          "name": "ark-stage-0-cni",
+          "namespace": "flux-system"
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True"
+            }
+          ]
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-stage-1-csi-git",
+          "namespace": "flux-system"
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True"
+            }
+          ]
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-stage-2-kubevirt",
+          "namespace": "flux-system"
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True"
+            }
+          ]
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-stage-3-ark-core",
+          "namespace": "flux-system"
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True"
+            }
+          ]
+        }
+      }
+    ],
+    "gitRepositories": [
+      {
+        "metadata": {
+          "name": "ark-state-git",
+          "namespace": "flux-system"
+        },
+        "spec": {
+          "url": "https://ark-control-plane.ark-system.svc.cluster.local:8443/internal/git/state.git",
+          "secretRef": {
+            "name": "ark-git-internal-token"
+          }
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True"
+            }
+          ],
+          "artifact": {
+            "revision": "main@sha1:9f3c2b1a8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b",
+            "digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          }
+        }
+      }
+    ],
+    "deployments": [
+      {
+        "metadata": {
+          "name": "local-path-provisioner",
+          "namespace": "local-path-storage"
+        },
+        "spec": {
+          "replicas": 1
+        },
+        "status": {
+          "replicas": 1,
+          "readyReplicas": 1
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-control-plane",
+          "namespace": "ark-system"
+        },
+        "spec": {
+          "replicas": 1
+        },
+        "status": {
+          "replicas": 1,
+          "readyReplicas": 1
+        }
+      }
+    ],
+    "pvcs": [
+      {
+        "metadata": {
+          "name": "ark-state-git",
+          "namespace": "ark-system"
+        },
+        "status": {
+          "phase": "Bound"
+        }
+      }
+    ],
+    "secrets": [
+      {
+        "metadata": {
+          "name": "ark-git-internal-token",
+          "namespace": "flux-system"
+        },
+        "data": {
+          "ca.crt": "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJvekNDQVVxZ0F3SUJBZ0lVZG9YZU0zb2FxdkVsSjUwZzE5M0p6d0JUWUFvd0NnWUlLb1pJemowRUF3SXcKTURFWE1CVUdBMVVFQXd3T1lYSnJMV05zZFhOMFpYSXRZMkV4RlRBVEJnTlZCQW9NREdGeWF5MWpiRzkxWkMxdgpjekFlRncweU5qRXlNRFV4TVRRNE1qbGFGdzB6TmpFeU1ESXhNVFE0TWpsYU1EQXhGekFWQmdOVkJBTU1EbUZ5CmF5MWpiSFZ6ZEdWeUxXTmhNUlV3RXdZRFZRUUtEQXhoY21zdFkyeHZkV1F0YjNNd1dUQVRCZ2NxaGtqT1BRSUIKQmdncWhrak9QUU1CQndOQ0FBUThiaThSSlF4ZnEra25LbUJiTnVLQzJIOGdRTmpibW0xNmc2dm1qd0hDM1hQQQpoMm8vMTUxaTUzcVpSUHc0bTVsTzFzVFJ1QnBTMFgxZlp2OG5yZHh3bzBJd1FEQVBCZ05WSFJNQkFmOEVCVEFECkFRSC9NQTRHQTFVZER3RUIvd1FFQXdJQkJqQWRCZ05WSFE0RUZnUVVQbFFONVhlWUphZGNHOW8vSGpvMmdaOEsKNWNzd0NnWUlLb1pJemowRUF3SURSd0F3UkFJZ2N2U0o3NHY0MUQ5S1Q2ejB4cTE4UXk1RkRraXJkRFBRN2l1bQpLc3g1UXNrQ0lHbEVNZTlXai9qL2VQQUdXdTBTb0VCYy9EaGFKUWovdlFWVGRMU01YV1FxCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K"
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-control-plane-tls",
+          "namespace": "ark-system"
+        },
+        "data": {
+          "tls.crt": "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUNYVENDQWdPZ0F3SUJBZ0lVT0F6ZXJ3Umhma3FYTThMSVNkbGV6b1lLbzMwd0NnWUlLb1pJemowRUF3SXcKTURFWE1CVUdBMVVFQXd3T1lYSnJMV05zZFhOMFpYSXRZMkV4RlRBVEJnTlZCQW9NREdGeWF5MWpiRzkxWkMxdgpjekFlRncweU5qRXlNRFV4TVRRNE1qbGFGdzB6TVRFeU1EUXhNVFE0TWpsYU1ETXhHakFZQmdOVkJBTU1FV0Z5CmF5MWpiMjUwY205c0xYQnNZVzVsTVJVd0V3WURWUVFLREF4aGNtc3RZMnh2ZFdRdGIzTXdXVEFUQmdjcWhrak8KUFFJQkJnZ3Foa2pPUFFNQkJ3TkNBQVJTUk5XNXNNY3Fjb2lzcWdKb3duaWlzbmRvN3F2TlhvamdDVDVyNnp5cwpxN2NJYXp6UEdlSXBMUXVnZjBHTVFpVktUMk9ET3RwbHR5VmdxYkRPemhHcW80SDNNSUgwTUF3R0ExVWRFd0VCCi93UUNNQUF3RGdZRFZSMFBBUUgvQkFRREFnV2dNQk1HQTFVZEpRUU1NQW9HQ0NzR0FRVUZCd01CTUg4R0ExVWQKRVFSNE1IYUNDV3h2WTJGc2FHOXpkSUlSWVhKckxXTnZiblJ5YjJ3dGNHeGhibVdDSUdGeWF5MWpiMjUwY205cwpMWEJzWVc1bExtRnlheTF6ZVhOMFpXMHVjM1pqZ2k1aGNtc3RZMjl1ZEhKdmJDMXdiR0Z1WlM1aGNtc3RjM2x6CmRHVnRMbk4yWXk1amJIVnpkR1Z5TG14dlkyRnNod1IvQUFBQk1CMEdBMVVkRGdRV0JCVC9TdkhDek9uczFXOG0KMW1FSFNuU3BnUnVqdHpBZkJnTlZIU01FR0RBV2dCUStWQTNsZDVnbHAxd2IyajhlT2phQm53cmx5ekFLQmdncQpoa2pPUFFRREFnTklBREJGQWlFQTZVMEZqVzEvWXhrd2tNQXVwdk96UExIaUNpclhYS2l0L1JiUWFvcXBLS1FDCklGWUJmeWt3VnZKakJQNHV4VWU5SllLWU8zZHVYTjFjaURNTW95Mnk5Z25sCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0KLS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJvekNDQVVxZ0F3SUJBZ0lVZG9YZU0zb2FxdkVsSjUwZzE5M0p6d0JUWUFvd0NnWUlLb1pJemowRUF3SXcKTURFWE1CVUdBMVVFQXd3T1lYSnJMV05zZFhOMFpYSXRZMkV4RlRBVEJnTlZCQW9NREdGeWF5MWpiRzkxWkMxdgpjekFlRncweU5qRXlNRFV4TVRRNE1qbGFGdzB6TmpFeU1ESXhNVFE0TWpsYU1EQXhGekFWQmdOVkJBTU1EbUZ5CmF5MWpiSFZ6ZEdWeUxXTmhNUlV3RXdZRFZRUUtEQXhoY21zdFkyeHZkV1F0YjNNd1dUQVRCZ2NxaGtqT1BRSUIKQmdncWhrak9QUU1CQndOQ0FBUThiaThSSlF4ZnEra25LbUJiTnVLQzJIOGdRTmpibW0xNmc2dm1qd0hDM1hQQQpoMm8vMTUxaTUzcVpSUHc0bTVsTzFzVFJ1QnBTMFgxZlp2OG5yZHh3bzBJd1FEQVBCZ05WSFJNQkFmOEVCVEFECkFRSC9NQTRHQTFVZER3RUIvd1FFQXdJQkJqQWRCZ05WSFE0RUZnUVVQbFFONVhlWUphZGNHOW8vSGpvMmdaOEsKNWNzd0NnWUlLb1pJemowRUF3SURSd0F3UkFJZ2N2U0o3NHY0MUQ5S1Q2ejB4cTE4UXk1RkRraXJkRFBRN2l1bQpLc3g1UXNrQ0lHbEVNZTlXai9qL2VQQUdXdTBTb0VCYy9EaGFKUWovdlFWVGRMU01YV1FxCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K"
+        }
+      }
+    ]
+  },
+  {
+    "capturedAt": "2026-12-05T09:02:20Z",
+    "kustomizations": [
+      {
+        "metadata": {
+          "name": "ark-stage-0-cni",
+          "namespace": "flux-system"
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True"
+            }
+          ]
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-stage-1-csi-git",
+          "namespace": "flux-system"
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True"
+            }
+          ]
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-stage-2-kubevirt",
+          "namespace": "flux-system"
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True"
+            }
+          ]
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-stage-3-ark-core",
+          "namespace": "flux-system"
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True"
+            }
+          ]
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-tenants",
+          "namespace": "flux-system"
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True"
+            }
+          ]
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-static-infra",
+          "namespace": "flux-system"
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True"
+            }
+          ]
+        }
+      }
+    ],
+    "gitRepositories": [
+      {
+        "metadata": {
+          "name": "ark-state-git",
+          "namespace": "flux-system"
+        },
+        "spec": {
+          "url": "https://ark-control-plane.ark-system.svc.cluster.local:8443/internal/git/state.git",
+          "secretRef": {
+            "name": "ark-git-internal-token"
+          }
+        },
+        "status": {
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True"
+            }
+          ],
+          "artifact": {
+            "revision": "main@sha1:9f3c2b1a8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b",
+            "digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          }
+        }
+      }
+    ],
+    "deployments": [
+      {
+        "metadata": {
+          "name": "local-path-provisioner",
+          "namespace": "local-path-storage"
+        },
+        "spec": {
+          "replicas": 1
+        },
+        "status": {
+          "replicas": 1,
+          "readyReplicas": 1
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-control-plane",
+          "namespace": "ark-system"
+        },
+        "spec": {
+          "replicas": 1
+        },
+        "status": {
+          "replicas": 1,
+          "readyReplicas": 1
+        }
+      }
+    ],
+    "pvcs": [
+      {
+        "metadata": {
+          "name": "ark-state-git",
+          "namespace": "ark-system"
+        },
+        "status": {
+          "phase": "Bound"
+        }
+      }
+    ],
+    "secrets": [
+      {
+        "metadata": {
+          "name": "ark-git-internal-token",
+          "namespace": "flux-system"
+        },
+        "data": {
+          "ca.crt": "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJvekNDQVVxZ0F3SUJBZ0lVZG9YZU0zb2FxdkVsSjUwZzE5M0p6d0JUWUFvd0NnWUlLb1pJemowRUF3SXcKTURFWE1CVUdBMVVFQXd3T1lYSnJMV05zZFhOMFpYSXRZMkV4RlRBVEJnTlZCQW9NREdGeWF5MWpiRzkxWkMxdgpjekFlRncweU5qRXlNRFV4TVRRNE1qbGFGdzB6TmpFeU1ESXhNVFE0TWpsYU1EQXhGekFWQmdOVkJBTU1EbUZ5CmF5MWpiSFZ6ZEdWeUxXTmhNUlV3RXdZRFZRUUtEQXhoY21zdFkyeHZkV1F0YjNNd1dUQVRCZ2NxaGtqT1BRSUIKQmdncWhrak9QUU1CQndOQ0FBUThiaThSSlF4ZnEra25LbUJiTnVLQzJIOGdRTmpibW0xNmc2dm1qd0hDM1hQQQpoMm8vMTUxaTUzcVpSUHc0bTVsTzFzVFJ1QnBTMFgxZlp2OG5yZHh3bzBJd1FEQVBCZ05WSFJNQkFmOEVCVEFECkFRSC9NQTRHQTFVZER3RUIvd1FFQXdJQkJqQWRCZ05WSFE0RUZnUVVQbFFONVhlWUphZGNHOW8vSGpvMmdaOEsKNWNzd0NnWUlLb1pJemowRUF3SURSd0F3UkFJZ2N2U0o3NHY0MUQ5S1Q2ejB4cTE4UXk1RkRraXJkRFBRN2l1bQpLc3g1UXNrQ0lHbEVNZTlXai9qL2VQQUdXdTBTb0VCYy9EaGFKUWovdlFWVGRMU01YV1FxCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K"
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-control-plane-tls",
+          "namespace": "ark-system"
+        },
+        "data": {
+          "tls.crt": "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUNYVENDQWdPZ0F3SUJBZ0lVT0F6ZXJ3Umhma3FYTThMSVNkbGV6b1lLbzMwd0NnWUlLb1pJemowRUF3SXcKTURFWE1CVUdBMVVFQXd3T1lYSnJMV05zZFhOMFpYSXRZMkV4RlRBVEJnTlZCQW9NREdGeWF5MWpiRzkxWkMxdgpjekFlRncweU5qRXlNRFV4TVRRNE1qbGFGdzB6TVRFeU1EUXhNVFE0TWpsYU1ETXhHakFZQmdOVkJBTU1FV0Z5CmF5MWpiMjUwY205c0xYQnNZVzVsTVJVd0V3WURWUVFLREF4aGNtc3RZMnh2ZFdRdGIzTXdXVEFUQmdjcWhrak8KUFFJQkJnZ3Foa2pPUFFNQkJ3TkNBQVJTUk5XNXNNY3Fjb2lzcWdKb3duaWlzbmRvN3F2TlhvamdDVDVyNnp5cwpxN2NJYXp6UEdlSXBMUXVnZjBHTVFpVktUMk9ET3RwbHR5VmdxYkRPemhHcW80SDNNSUgwTUF3R0ExVWRFd0VCCi93UUNNQUF3RGdZRFZSMFBBUUgvQkFRREFnV2dNQk1HQTFVZEpRUU1NQW9HQ0NzR0FRVUZCd01CTUg4R0ExVWQKRVFSNE1IYUNDV3h2WTJGc2FHOXpkSUlSWVhKckxXTnZiblJ5YjJ3dGNHeGhibVdDSUdGeWF5MWpiMjUwY205cwpMWEJzWVc1bExtRnlheTF6ZVhOMFpXMHVjM1pqZ2k1aGNtc3RZMjl1ZEhKdmJDMXdiR0Z1WlM1aGNtc3RjM2x6CmRHVnRMbk4yWXk1amJIVnpkR1Z5TG14dlkyRnNod1IvQUFBQk1CMEdBMVVkRGdRV0JCVC9TdkhDek9uczFXOG0KMW1FSFNuU3BnUnVqdHpBZkJnTlZIU01FR0RBV2dCUStWQTNsZDVnbHAxd2IyajhlT2phQm53cmx5ekFLQmdncQpoa2pPUFFRREFnTklBREJGQWlFQTZVMEZqVzEvWXhrd2tNQXVwdk96UExIaUNpclhYS2l0L1JiUWFvcXBLS1FDCklGWUJmeWt3VnZKakJQNHV4VWU5SllLWU8zZHVYTjFjaURNTW95Mnk5Z25sCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0KLS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJvekNDQVVxZ0F3SUJBZ0lVZG9YZU0zb2FxdkVsSjUwZzE5M0p6d0JUWUFvd0NnWUlLb1pJemowRUF3SXcKTURFWE1CVUdBMVVFQXd3T1lYSnJMV05zZFhOMFpYSXRZMkV4RlRBVEJnTlZCQW9NREdGeWF5MWpiRzkxWkMxdgpjekFlRncweU5qRXlNRFV4TVRRNE1qbGFGdzB6TmpFeU1ESXhNVFE0TWpsYU1EQXhGekFWQmdOVkJBTU1EbUZ5CmF5MWpiSFZ6ZEdWeUxXTmhNUlV3RXdZRFZRUUtEQXhoY21zdFkyeHZkV1F0YjNNd1dUQVRCZ2NxaGtqT1BRSUIKQmdncWhrak9QUU1CQndOQ0FBUThiaThSSlF4ZnEra25LbUJiTnVLQzJIOGdRTmpibW0xNmc2dm1qd0hDM1hQQQpoMm8vMTUxaTUzcVpSUHc0bTVsTzFzVFJ1QnBTMFgxZlp2OG5yZHh3bzBJd1FEQVBCZ05WSFJNQkFmOEVCVEFECkFRSC9NQTRHQTFVZER3RUIvd1FFQXdJQkJqQWRCZ05WSFE0RUZnUVVQbFFONVhlWUphZGNHOW8vSGpvMmdaOEsKNWNzd0NnWUlLb1pJemowRUF3SURSd0F3UkFJZ2N2U0o3NHY0MUQ5S1Q2ejB4cTE4UXk1RkRraXJkRFBRN2l1bQpLc3g1UXNrQ0lHbEVNZTlXai9qL2VQQUdXdTBTb0VCYy9EaGFKUWovdlFWVGRMU01YV1FxCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K"
+        }
+      }
+    ]
+  }
+]

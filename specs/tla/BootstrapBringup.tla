@@ -70,16 +70,19 @@ PromoteStage2 ==
     /\ stage2' = "Healthy"
     /\ UNCHANGED <<stage0, stage1, stage3, storageReady, pvcState, coreReady, gitCaTrusted, gitRepoState, tenantsState, staticInfraState>>
 
-BindStatePVCAndStartCore ==
+BindStatePVC ==
     /\ stage2 = "Healthy"
     /\ pvcState = "Unbound"
-    /\ coreReady = FALSE
     /\ pvcState' = "Bound"
+    /\ UNCHANGED <<stage0, stage1, stage2, stage3, storageReady, coreReady, gitCaTrusted, gitRepoState, tenantsState, staticInfraState>>
+
+StartControlPlaneCore ==
+    /\ pvcState = "Bound"
+    /\ coreReady = FALSE
     /\ coreReady' = TRUE
-    /\ UNCHANGED <<stage0, stage1, stage2, stage3, storageReady, gitCaTrusted, gitRepoState, tenantsState, staticInfraState>>
+    /\ UNCHANGED <<stage0, stage1, stage2, stage3, storageReady, pvcState, gitCaTrusted, gitRepoState, tenantsState, staticInfraState>>
 
 TrustInternalGitCA ==
-    /\ coreReady = TRUE
     /\ gitCaTrusted = FALSE
     /\ gitCaTrusted' = TRUE
     /\ UNCHANGED <<stage0, stage1, stage2, stage3, storageReady, pvcState, coreReady, gitRepoState, tenantsState, staticInfraState>>
@@ -122,7 +125,8 @@ Next ==
     \/ StorageProvisionerReady
     \/ PromoteStage1
     \/ PromoteStage2
-    \/ BindStatePVCAndStartCore
+    \/ BindStatePVC
+    \/ StartControlPlaneCore
     \/ TrustInternalGitCA
     \/ PromoteStage3
     \/ ReconcileStateGitRepo

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -662,5 +663,194 @@ func TestFetchJoinMachineConfigPatchesValidSubnets(t *testing.T) {
 	subnets := doc["machine"].(map[string]any)["kubelet"].(map[string]any)["nodeIP"].(map[string]any)["validSubnets"].([]any)
 	if len(subnets) != 3 || subnets[0] != "192.168.200.0/24" || subnets[1] != "!100.64.0.0/16" || subnets[2] != "!10.244.0.0/16" {
 		t.Fatalf("unexpected patched validSubnets: %v", subnets)
+	}
+}
+
+func TestPromptSecretLineSignalSubprocessHelper(t *testing.T) {
+	if os.Getenv("ARK_TEST_PTY_SIGNAL_HELPER") != "1" {
+		return
+	}
+	_, err := promptSecretLine(os.Stdin, bufio.NewReader(os.Stdin), os.Stdout, "Admin Password", "", true)
+	if errors.Is(err, ErrPromptInterrupted) {
+		os.Exit(42)
+	}
+	if err != nil {
+		os.Exit(2)
+	}
+	os.Exit(0)
+}
+
+func TestPromptSecretLineCancelsAndRestoresTTYOnSIGINTAndSIGTERM(t *testing.T) {
+	cases := []struct {
+		name    string
+		trigger func(masterFD, pid int) error
+	}{
+		{
+			name: "SIGINT",
+			trigger: func(masterFD, _ int) error {
+				_, err := syscall.Write(masterFD, []byte{0x03})
+				return err
+			},
+		},
+		{
+			name: "SIGTERM",
+			trigger: func(_, pid int) error {
+				return syscall.Kill(pid, syscall.SIGTERM)
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			master, slave := openPTY(t)
+			initialStateRaw, err := runSttyFunc(slave, "-g")
+			if err != nil {
+				t.Fatalf("stty -g before: %v", err)
+			}
+			initialState := strings.TrimSpace(string(initialStateRaw))
+
+			cmd := exec.Command(os.Args[0], "-test.run=^TestPromptSecretLineSignalSubprocessHelper$")
+			cmd.Env = append(os.Environ(), "ARK_TEST_PTY_SIGNAL_HELPER=1")
+			cmd.Stdin = slave
+			cmd.Stdout = slave
+			cmd.Stderr = slave
+			cmd.SysProcAttr = &syscall.SysProcAttr{
+				Setsid:  true,
+				Setctty: true,
+				Ctty:    0,
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatalf("start signal helper: %v", err)
+			}
+
+			masterFD := int(master.Fd())
+			if err := syscall.SetNonblock(masterFD, true); err != nil {
+				_ = cmd.Process.Kill()
+				t.Fatalf("SetNonblock: %v", err)
+			}
+
+			var outBuf bytes.Buffer
+			deadline := time.Now().Add(3 * time.Second)
+			for !strings.Contains(outBuf.String(), "Admin Password:") && time.Now().Before(deadline) {
+				buf := make([]byte, 256)
+				n, _ := syscall.Read(masterFD, buf)
+				if n > 0 {
+					outBuf.Write(buf[:n])
+					continue
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if !strings.Contains(outBuf.String(), "Admin Password:") {
+				_ = cmd.Process.Kill()
+				t.Fatalf("timed out waiting for password prompt, output=%q", outBuf.String())
+			}
+
+			time.Sleep(30 * time.Millisecond)
+			if err := tc.trigger(masterFD, cmd.Process.Pid); err != nil {
+				_ = cmd.Process.Kill()
+				t.Fatalf("trigger %s: %v", tc.name, err)
+			}
+
+			waitCh := make(chan error, 1)
+			go func() {
+				waitCh <- cmd.Wait()
+			}()
+
+			select {
+			case waitErr := <-waitCh:
+				var exitErr *exec.ExitError
+				if !errors.As(waitErr, &exitErr) || exitErr.ExitCode() != 42 {
+					t.Fatalf("expected child exit code 42 on %s, got err=%v", tc.name, waitErr)
+				}
+			case <-time.After(3 * time.Second):
+				_ = cmd.Process.Kill()
+				t.Fatalf("prompt hung after %s instead of cancelling immediately", tc.name)
+			}
+
+			afterStateRaw, err := runSttyFunc(slave, "-g")
+			if err != nil {
+				t.Fatalf("stty -g after: %v", err)
+			}
+			if gotState := strings.TrimSpace(string(afterStateRaw)); gotState != initialState {
+				t.Fatalf("TTY state not restored after %s: got %q, want %q", tc.name, gotState, initialState)
+			}
+		})
+	}
+}
+
+func TestFetchJoinMachineConfigPreservesExistingValidSubnets(t *testing.T) {
+	cases := []struct {
+		name     string
+		existing []string
+		want     []string
+	}{
+		{
+			name:     "keeps physical allow and custom exclude adding missing pod exclude",
+			existing: []string{"192.168.200.0/24", "!100.64.0.0/16", "!172.16.0.0/12"},
+			want:     []string{"192.168.200.0/24", "!100.64.0.0/16", "!172.16.0.0/12", "!10.244.0.0/16"},
+		},
+		{
+			name:     "keeps custom subnet adding both missing exclusions",
+			existing: []string{"10.50.0.0/16"},
+			want:     []string{"10.50.0.0/16", "!100.64.0.0/16", "!10.244.0.0/16"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := map[string]any{
+				"version": "v1alpha1",
+				"machine": map[string]any{
+					"type": "worker",
+					"kubelet": map[string]any{
+						"nodeIP": map[string]any{
+							"validSubnets": tc.existing,
+						},
+					},
+				},
+			}
+			rawYAML, err := yaml.Marshal(doc)
+			if err != nil {
+				t.Fatalf("marshal fixture: %v", err)
+			}
+
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(joinResponse{MachineConfigYAML: string(rawYAML)})
+			}))
+			defer srv.Close()
+
+			cert := srv.Certificate()
+			sum := sha256.Sum256(cert.Raw)
+			fp := "sha256:" + hex.EncodeToString(sum[:])
+
+			out, err := FetchJoinMachineConfig(context.Background(), InstallerConfig{
+				Mode:          "join",
+				Role:          "worker-only",
+				Hostname:      "ark-worker-03",
+				NetworkMode:   "dhcp",
+				Disk:          "/dev/sda",
+				JoinURL:       srv.URL,
+				JoinToken:     "tok-keep",
+				CAFingerprint: fp,
+			})
+			if err != nil {
+				t.Fatalf("FetchJoinMachineConfig: %v", err)
+			}
+
+			var parsed map[string]any
+			if err := yaml.Unmarshal(out, &parsed); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			gotRaw := parsed["machine"].(map[string]any)["kubelet"].(map[string]any)["nodeIP"].(map[string]any)["validSubnets"].([]any)
+			if len(gotRaw) != len(tc.want) {
+				t.Fatalf("validSubnets = %v, want %v", gotRaw, tc.want)
+			}
+			for i, w := range tc.want {
+				if gotRaw[i] != w {
+					t.Fatalf("validSubnets[%d] = %v, want %v (full=%v)", i, gotRaw[i], w, gotRaw)
+				}
+			}
+		})
 	}
 }

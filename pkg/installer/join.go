@@ -176,22 +176,37 @@ func ensureJoinKubeletValidSubnets(doc map[string]any, cfg InstallerConfig) {
 	machine := ensureMap(doc, "machine")
 	kubelet := ensureMap(machine, "kubelet")
 	nodeIP := ensureMap(kubelet, "nodeIP")
-	existing, ok := nodeIP["validSubnets"].([]any)
-	hasCGNATExclude := false
-	hasPodExclude := false
-	if ok {
+
+	var preserved []string
+	seen := make(map[string]bool)
+	appendUnique := func(raw string) {
+		val := strings.TrimSpace(raw)
+		if val == "" || seen[val] {
+			return
+		}
+		seen[val] = true
+		preserved = append(preserved, val)
+	}
+
+	switch existing := nodeIP["validSubnets"].(type) {
+	case []any:
 		for _, item := range existing {
 			if s, ok := item.(string); ok {
-				if s == "!100.64.0.0/16" {
-					hasCGNATExclude = true
-				}
-				if s == "!10.244.0.0/16" {
-					hasPodExclude = true
-				}
+				appendUnique(s)
 			}
 		}
+	case []string:
+		for _, s := range existing {
+			appendUnique(s)
+		}
 	}
-	if !hasCGNATExclude || !hasPodExclude {
+
+	if len(preserved) == 0 {
 		nodeIP["validSubnets"] = buildKubeletValidSubnets(cfg)
+		return
 	}
+
+	appendUnique("!100.64.0.0/16")
+	appendUnique("!10.244.0.0/16")
+	nodeIP["validSubnets"] = preserved
 }

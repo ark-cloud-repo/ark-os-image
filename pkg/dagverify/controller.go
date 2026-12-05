@@ -2,7 +2,10 @@ package dagverify
 
 import (
 	"bytes"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"os"
@@ -337,18 +340,25 @@ func (b *BringupController) PromoteStage2(obsOut *[]Observation) error {
 	return b.record("PromoteStage2", obsOut)
 }
 
-func (b *BringupController) BindStatePVCAndStartCore(obsOut *[]Observation) error {
-	if b.stage2 != StageHealthy || b.pvcState != "Unbound" || b.coreReady {
-		return fmt.Errorf("cannot bind state PVC (stage2=%s pvcState=%s coreReady=%v)", b.stage2, b.pvcState, b.coreReady)
+func (b *BringupController) BindStatePVC(obsOut *[]Observation) error {
+	if b.stage2 != StageHealthy || b.pvcState != "Unbound" {
+		return fmt.Errorf("cannot bind state PVC (stage2=%s pvcState=%s)", b.stage2, b.pvcState)
 	}
 	b.pvcState = "Bound"
+	return b.record("BindStatePVC", obsOut)
+}
+
+func (b *BringupController) StartControlPlaneCore(obsOut *[]Observation) error {
+	if b.pvcState != "Bound" || b.coreReady {
+		return fmt.Errorf("cannot start control-plane core (pvcState=%s coreReady=%v)", b.pvcState, b.coreReady)
+	}
 	b.coreReady = true
-	return b.record("BindStatePVCAndStartCore", obsOut)
+	return b.record("StartControlPlaneCore", obsOut)
 }
 
 func (b *BringupController) TrustInternalGitCA(obsOut *[]Observation) error {
-	if !b.coreReady || b.gitCaTrusted {
-		return fmt.Errorf("cannot trust internal git CA (coreReady=%v gitCaTrusted=%v)", b.coreReady, b.gitCaTrusted)
+	if b.gitCaTrusted {
+		return fmt.Errorf("internal git CA already trusted")
 	}
 	b.gitCaTrusted = true
 	return b.record("TrustInternalGitCA", obsOut)
@@ -386,88 +396,24 @@ func (b *BringupController) ReconcileStaticInfra(obsOut *[]Observation) error {
 	return b.record("ReconcileStaticInfra", obsOut)
 }
 
-func RunBringupConformanceFromManifests(repoRoot, tlaPath, cfgPath, tracePath string) (string, error) {
+func RunBringupConformanceFromFluxFile(repoRoot, observationsPath, tlaPath, cfgPath, tracePath string) (string, error) {
 	if err := ValidateBootstrapDAG(repoRoot); err != nil {
 		return "", err
 	}
-	stage1Docs, err := ParseYAMLDocuments(filepath.Join(repoRoot, "bootstrap", "stage-1-csi-git", "ks.yaml"))
-	if err != nil || len(stage1Docs) == 0 {
-		return "", fmt.Errorf("read stage-1-csi-git ks.yaml: %v", err)
-	}
-	if w, ok := nestedBool(stage1Docs[0], "spec", "wait"); !ok || w {
-		return "", fmt.Errorf("stage-1-csi-git must keep wait=false")
-	}
-	stage3Docs, err := ParseYAMLDocuments(filepath.Join(repoRoot, "bootstrap", "stage-3-ark-core", "ks.yaml"))
-	if err != nil || len(stage3Docs) == 0 {
-		return "", fmt.Errorf("read stage-3-ark-core ks.yaml: %v", err)
-	}
-	if w, ok := nestedBool(stage3Docs[0], "spec", "wait"); !ok || w {
-		return "", fmt.Errorf("stage-3-ark-core must keep wait=false")
-	}
-	rxDocs, err := ParseYAMLDocuments(filepath.Join(repoRoot, "bootstrap", "stage-3-ark-core", "receiver.yaml"))
+	raw, err := os.ReadFile(observationsPath)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("read Flux observations %s: %w", observationsPath, err)
 	}
-	var hasStateRepoCA, hasTenantsNoWait, hasStaticInfra bool
-	for _, doc := range rxDocs {
-		kind, _ := doc["kind"].(string)
-		name := nestedString(doc, "metadata", "name")
-		if kind == "GitRepository" && name == "ark-state-git" && nestedString(doc, "spec", "secretRef", "name") != "" {
-			hasStateRepoCA = true
-		}
-		if kind == "Kustomization" && name == "ark-tenants" {
-			if w, ok := nestedBool(doc, "spec", "wait"); ok && !w {
-				hasTenantsNoWait = true
-			}
-		}
-		if kind == "Kustomization" && name == "ark-static-infra" {
-			hasStaticInfra = true
-		}
+	obs, err := BuildBringupTraceFromFluxJSON(raw)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", filepath.Base(observationsPath), err)
 	}
-	if !hasStateRepoCA || !hasTenantsNoWait || !hasStaticInfra {
-		return "", fmt.Errorf("missing expected stage-3 child Flux resources (ca=%v tenantsNoWait=%v staticInfra=%v)", hasStateRepoCA, hasTenantsNoWait, hasStaticInfra)
-	}
-
 	rec, err := NewFileTraceRecorder(tracePath)
 	if err != nil {
 		return "", err
 	}
-	ctrl := NewBringupController(rec)
-	if err := ctrl.RecordInitialState(nil); err != nil {
-		_ = rec.Close()
-		return "", err
-	}
-	if err := ctrl.PromoteStage1(nil); err == nil {
-		_ = rec.Close()
-		return "", fmt.Errorf("expected PromoteStage1 before storageReady to fail")
-	}
-	if err := ctrl.PromoteStage3(nil); err == nil {
-		_ = rec.Close()
-		return "", fmt.Errorf("expected PromoteStage3 before coreReady to fail")
-	}
-	if err := ctrl.ReconcileStateGitRepo(nil); err == nil {
-		_ = rec.Close()
-		return "", fmt.Errorf("expected ReconcileStateGitRepo before gitCaTrusted to fail")
-	}
-	if err := ctrl.ReconcileTenants(nil); err == nil {
-		_ = rec.Close()
-		return "", fmt.Errorf("expected ReconcileTenants before stage3 healthy to fail")
-	}
-
-	steps := []func(*[]Observation) error{
-		ctrl.PromoteStage0,
-		ctrl.StorageProvisionerReady,
-		ctrl.PromoteStage1,
-		ctrl.PromoteStage2,
-		ctrl.BindStatePVCAndStartCore,
-		ctrl.TrustInternalGitCA,
-		ctrl.PromoteStage3,
-		ctrl.ReconcileStateGitRepo,
-		ctrl.ReconcileTenants,
-		ctrl.ReconcileStaticInfra,
-	}
-	for _, fn := range steps {
-		if err := fn(nil); err != nil {
+	for _, item := range obs {
+		if err := rec.Record(item); err != nil {
 			_ = rec.Close()
 			return "", err
 		}
@@ -478,13 +424,223 @@ func RunBringupConformanceFromManifests(repoRoot, tlaPath, cfgPath, tracePath st
 	return runEverystateConform(cfgPath, tracePath, tlaPath)
 }
 
-type FluxBringupSnapshot struct {
-	ReadyKustomizations []string `json:"kustomizations"`
-	ReadyGitRepos       []string `json:"gitRepositories"`
-	StorageReady        bool     `json:"storageReady"`
-	PVCBound            bool     `json:"pvcBound"`
-	CoreReady           bool     `json:"coreReady"`
-	GitCATrusted        bool     `json:"gitCaTrusted"`
+func RunBringupConformanceFromManifests(repoRoot, tlaPath, cfgPath, tracePath string) (string, error) {
+	freshPath := filepath.Join(repoRoot, "specs", "tla", "traces", "bringup_fresh_flux_observations.json")
+	outFresh, err := RunBringupConformanceFromFluxFile(repoRoot, freshPath, tlaPath, cfgPath, tracePath)
+	if err != nil {
+		return "", err
+	}
+	upgradePath := filepath.Join(repoRoot, "specs", "tla", "traces", "bringup_v021_upgrade_observations.json")
+	upgradeTracePath := strings.TrimSuffix(tracePath, ".ndjson") + "_v021_upgrade.ndjson"
+	outUpgrade, err := RunBringupConformanceFromFluxFile(repoRoot, upgradePath, tlaPath, cfgPath, upgradeTracePath)
+	if err != nil {
+		return "", err
+	}
+	return outFresh + "\n" + outUpgrade, nil
+}
+
+type K8sObjectMeta struct {
+	Name      string `json:"name"`
+	Namespace string `json:"namespace,omitempty"`
+}
+
+type K8sCondition struct {
+	Type    string `json:"type"`
+	Status  string `json:"status"`
+	Reason  string `json:"reason,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+type FluxArtifact struct {
+	Revision string `json:"revision"`
+	Digest   string `json:"digest,omitempty"`
+}
+
+type FluxKustomizationObs struct {
+	Metadata K8sObjectMeta `json:"metadata"`
+	Status   struct {
+		Conditions []K8sCondition `json:"conditions,omitempty"`
+	} `json:"status"`
+}
+
+type FluxGitRepositoryObs struct {
+	Metadata K8sObjectMeta `json:"metadata"`
+	Spec     struct {
+		URL       string `json:"url,omitempty"`
+		SecretRef *struct {
+			Name string `json:"name,omitempty"`
+		} `json:"secretRef,omitempty"`
+	} `json:"spec"`
+	Status struct {
+		Conditions []K8sCondition `json:"conditions,omitempty"`
+		Artifact   *FluxArtifact  `json:"artifact,omitempty"`
+	} `json:"status"`
+}
+
+type K8sDeploymentObs struct {
+	Metadata K8sObjectMeta `json:"metadata"`
+	Spec     struct {
+		Replicas *int32 `json:"replicas,omitempty"`
+	} `json:"spec"`
+	Status struct {
+		Replicas      int32 `json:"replicas,omitempty"`
+		ReadyReplicas int32 `json:"readyReplicas,omitempty"`
+	} `json:"status"`
+}
+
+type K8sPVCObs struct {
+	Metadata K8sObjectMeta `json:"metadata"`
+	Status   struct {
+		Phase string `json:"phase"`
+	} `json:"status"`
+}
+
+type K8sSecretObs struct {
+	Metadata K8sObjectMeta     `json:"metadata"`
+	Data     map[string]string `json:"data,omitempty"`
+}
+
+type ClusterBringupSnapshot struct {
+	CapturedAt      string                 `json:"capturedAt,omitempty"`
+	Kustomizations  []FluxKustomizationObs `json:"kustomizations"`
+	GitRepositories []FluxGitRepositoryObs `json:"gitRepositories"`
+	Deployments     []K8sDeploymentObs     `json:"deployments"`
+	PVCs            []K8sPVCObs            `json:"pvcs"`
+	Secrets         []K8sSecretObs         `json:"secrets"`
+}
+
+func hasReadyCondition(conds []K8sCondition) bool {
+	for _, c := range conds {
+		if strings.EqualFold(strings.TrimSpace(c.Type), "Ready") && strings.EqualFold(strings.TrimSpace(c.Status), "True") {
+			return true
+		}
+	}
+	return false
+}
+
+func isKustomizationReady(items []FluxKustomizationObs, namespace, name string) bool {
+	for _, item := range items {
+		ns := strings.TrimSpace(item.Metadata.Namespace)
+		if ns == "" {
+			ns = "flux-system"
+		}
+		if item.Metadata.Name == name && ns == namespace && hasReadyCondition(item.Status.Conditions) {
+			return true
+		}
+	}
+	return false
+}
+
+func fluxGitRepoStatus(items []FluxGitRepositoryObs, namespace, name string) (ready bool, hasArtifact bool) {
+	for _, item := range items {
+		ns := strings.TrimSpace(item.Metadata.Namespace)
+		if ns == "" {
+			ns = "flux-system"
+		}
+		if item.Metadata.Name == name && ns == namespace {
+			ready = hasReadyCondition(item.Status.Conditions)
+			if item.Status.Artifact != nil && strings.TrimSpace(item.Status.Artifact.Revision) != "" && strings.TrimSpace(item.Status.Artifact.Digest) != "" {
+				hasArtifact = true
+			}
+			return ready, hasArtifact
+		}
+	}
+	return false, false
+}
+
+func isDeploymentReady(items []K8sDeploymentObs, namespace, name string) bool {
+	for _, item := range items {
+		if item.Metadata.Namespace == namespace && item.Metadata.Name == name {
+			want := int32(1)
+			if item.Spec.Replicas != nil && *item.Spec.Replicas > 0 {
+				want = *item.Spec.Replicas
+			}
+			return item.Status.ReadyReplicas >= want
+		}
+	}
+	return false
+}
+
+func isPVCBound(items []K8sPVCObs, namespace, name string) bool {
+	for _, item := range items {
+		if item.Metadata.Namespace == namespace && item.Metadata.Name == name {
+			return strings.EqualFold(strings.TrimSpace(item.Status.Phase), "Bound")
+		}
+	}
+	return false
+}
+
+func decodeSecretCerts(rawB64 string) ([]*x509.Certificate, bool) {
+	trimmed := strings.TrimSpace(rawB64)
+	if trimmed == "" {
+		return nil, false
+	}
+	rawPEM, err := base64.StdEncoding.DecodeString(trimmed)
+	if err != nil {
+		return nil, false
+	}
+	var certs []*x509.Certificate
+	rest := rawPEM
+	for {
+		var blk *pem.Block
+		blk, rest = pem.Decode(rest)
+		if blk == nil {
+			break
+		}
+		if blk.Type != "CERTIFICATE" {
+			continue
+		}
+		cert, parseErr := x509.ParseCertificate(blk.Bytes)
+		if parseErr != nil {
+			return nil, false
+		}
+		certs = append(certs, cert)
+	}
+	return certs, len(certs) > 0
+}
+
+func isGitCATrustedFromSecrets(secrets []K8sSecretObs) bool {
+	var gitSecret, tlsSecret *K8sSecretObs
+	for i := range secrets {
+		s := &secrets[i]
+		if s.Metadata.Namespace == "flux-system" && s.Metadata.Name == "ark-git-internal-token" {
+			gitSecret = s
+		}
+		if s.Metadata.Namespace == "ark-system" && s.Metadata.Name == "ark-control-plane-tls" {
+			tlsSecret = s
+		}
+	}
+	if gitSecret == nil {
+		return false
+	}
+	caCerts, ok := decodeSecretCerts(gitSecret.Data["ca.crt"])
+	if !ok {
+		return false
+	}
+	hasCA := false
+	roots := x509.NewCertPool()
+	for _, c := range caCerts {
+		if c.IsCA {
+			hasCA = true
+		}
+		roots.AddCert(c)
+	}
+	if !hasCA {
+		return false
+	}
+	if tlsSecret != nil && strings.TrimSpace(tlsSecret.Data["tls.crt"]) != "" {
+		leafCerts, ok := decodeSecretCerts(tlsSecret.Data["tls.crt"])
+		if !ok {
+			return false
+		}
+		if _, err := leafCerts[0].Verify(x509.VerifyOptions{
+			DNSName: "ark-control-plane.ark-system.svc.cluster.local",
+			Roots:   roots,
+		}); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 func BuildBringupTraceFromFluxJSON(rawJSON []byte) ([]Observation, error) {
@@ -492,7 +648,7 @@ func BuildBringupTraceFromFluxJSON(rawJSON []byte) ([]Observation, error) {
 	if len(trimmed) == 0 {
 		return nil, fmt.Errorf("empty Flux JSON snapshot payload")
 	}
-	var snapshots []FluxBringupSnapshot
+	var snapshots []ClusterBringupSnapshot
 	if err := json.Unmarshal(trimmed, &snapshots); err != nil {
 		return nil, fmt.Errorf("decode Flux JSON snapshots: %w", err)
 	}
@@ -506,67 +662,68 @@ func BuildBringupTraceFromFluxJSON(rawJSON []byte) ([]Observation, error) {
 		return nil, err
 	}
 
-	toSet := func(items []string) map[string]bool {
-		m := make(map[string]bool, len(items))
-		for _, item := range items {
-			m[strings.TrimSpace(item)] = true
-		}
-		return m
-	}
-
 	for idx, snap := range snapshots {
-		ks := toSet(snap.ReadyKustomizations)
-		gr := toSet(snap.ReadyGitRepos)
-
-		if ks["ark-stage-0-cni"] && ctrl.stage0 == StagePending {
+		if isKustomizationReady(snap.Kustomizations, "flux-system", "ark-stage-0-cni") && ctrl.stage0 == StagePending {
 			if err := ctrl.PromoteStage0(&obs); err != nil {
 				return nil, fmt.Errorf("snapshot[%d]: %w", idx, err)
 			}
 		}
-		if snap.StorageReady && !ctrl.storageReady {
+		if isDeploymentReady(snap.Deployments, "local-path-storage", "local-path-provisioner") && !ctrl.storageReady {
 			if err := ctrl.StorageProvisionerReady(&obs); err != nil {
 				return nil, fmt.Errorf("snapshot[%d]: %w", idx, err)
 			}
 		}
-		if ks["ark-stage-1-csi-git"] && ctrl.stage1 == StagePending {
+		if isKustomizationReady(snap.Kustomizations, "flux-system", "ark-stage-1-csi-git") && ctrl.stage1 == StagePending {
 			if err := ctrl.PromoteStage1(&obs); err != nil {
 				return nil, fmt.Errorf("snapshot[%d]: %w", idx, err)
 			}
 		}
-		if ks["ark-stage-2-kubevirt"] && ctrl.stage2 == StagePending {
+		if isKustomizationReady(snap.Kustomizations, "flux-system", "ark-stage-2-kubevirt") && ctrl.stage2 == StagePending {
 			if err := ctrl.PromoteStage2(&obs); err != nil {
 				return nil, fmt.Errorf("snapshot[%d]: %w", idx, err)
 			}
 		}
-		if (snap.PVCBound || snap.CoreReady) && ctrl.pvcState == "Unbound" {
-			if !snap.PVCBound || !snap.CoreReady {
-				return nil, fmt.Errorf("snapshot[%d]: pvcBound (%v) and coreReady (%v) out of lockstep", idx, snap.PVCBound, snap.CoreReady)
-			}
-			if err := ctrl.BindStatePVCAndStartCore(&obs); err != nil {
+		if isPVCBound(snap.PVCs, "ark-system", "ark-state-git") && ctrl.pvcState == "Unbound" {
+			if err := ctrl.BindStatePVC(&obs); err != nil {
 				return nil, fmt.Errorf("snapshot[%d]: %w", idx, err)
 			}
 		}
-		if snap.GitCATrusted && !ctrl.gitCaTrusted {
+		caTrusted := isGitCATrustedFromSecrets(snap.Secrets)
+		if caTrusted && !ctrl.gitCaTrusted {
 			if err := ctrl.TrustInternalGitCA(&obs); err != nil {
 				return nil, fmt.Errorf("snapshot[%d]: %w", idx, err)
 			}
 		}
-		if ks["ark-stage-3-ark-core"] && ctrl.stage3 == StagePending {
+		if isDeploymentReady(snap.Deployments, "ark-system", "ark-control-plane") && !ctrl.coreReady {
+			if err := ctrl.StartControlPlaneCore(&obs); err != nil {
+				return nil, fmt.Errorf("snapshot[%d]: %w", idx, err)
+			}
+		}
+		if isKustomizationReady(snap.Kustomizations, "flux-system", "ark-stage-3-ark-core") && ctrl.stage3 == StagePending {
 			if err := ctrl.PromoteStage3(&obs); err != nil {
 				return nil, fmt.Errorf("snapshot[%d]: %w", idx, err)
 			}
 		}
-		if gr["ark-state-git"] && ctrl.gitRepoState == "NotReady" {
-			if err := ctrl.ReconcileStateGitRepo(&obs); err != nil {
-				return nil, fmt.Errorf("snapshot[%d]: %w", idx, err)
+		gitRepoReady, hasArtifact := fluxGitRepoStatus(snap.GitRepositories, "flux-system", "ark-state-git")
+		if gitRepoReady {
+			if !caTrusted {
+				return nil, fmt.Errorf("snapshot[%d]: GitRepository/ark-state-git Ready without valid CA certificate in flux-system/ark-git-internal-token", idx)
+			}
+			if !hasArtifact {
+				return nil, fmt.Errorf("snapshot[%d]: GitRepository/ark-state-git Ready without status.artifact revision/digest", idx)
+			}
+			if ctrl.gitRepoState == "NotReady" {
+				if err := ctrl.ReconcileStateGitRepo(&obs); err != nil {
+					return nil, fmt.Errorf("snapshot[%d]: %w", idx, err)
+				}
 			}
 		}
-		if ks["ark-tenants"] && ctrl.tenantsState == StagePending {
+		if isKustomizationReady(snap.Kustomizations, "flux-system", "ark-tenants") && ctrl.tenantsState == StagePending {
 			if err := ctrl.ReconcileTenants(&obs); err != nil {
 				return nil, fmt.Errorf("snapshot[%d]: %w", idx, err)
 			}
 		}
-		if ks["ark-static-infra"] && ctrl.staticInfraState == StagePending {
+		if isKustomizationReady(snap.Kustomizations, "flux-system", "ark-static-infra") && ctrl.staticInfraState == StagePending {
 			if err := ctrl.ReconcileStaticInfra(&obs); err != nil {
 				return nil, fmt.Errorf("snapshot[%d]: %w", idx, err)
 			}
