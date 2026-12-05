@@ -187,6 +187,10 @@ func ValidateTalosConfigs(repoRoot string) error {
 		if mountSet["/opt/ovs-config"] != "/var/lib/ovs-config" {
 			return fmt.Errorf("%s: /opt/ovs-config mount source = %q, want /var/lib/ovs-config", rel, mountSet["/opt/ovs-config"])
 		}
+		validSubnets := stringSetFromSlice(nestedSlice(doc, "machine", "kubelet", "nodeIP", "validSubnets"))
+		if !validSubnets["!100.64.0.0/16"] || !validSubnets["!10.244.0.0/16"] {
+			return fmt.Errorf("%s: machine.kubelet.nodeIP.validSubnets must exclude CGNAT/pod CIDRs", rel)
+		}
 
 		nodeLabels := nestedMap(doc, "machine", "nodeLabels")
 		for _, lbl := range labels {
@@ -311,6 +315,7 @@ func ValidateBootstrapDAG(repoRoot string) error {
 	receivers := make(map[string]map[string]any)
 	gitRepos := make(map[string]map[string]any)
 	var kubevirtDoc map[string]any
+	var localPathNS map[string]any
 
 	err := filepath.WalkDir(bootstrapDir, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -332,6 +337,8 @@ func ValidateBootstrapDAG(repoRoot string) error {
 			switch {
 			case kind == "Secret":
 				return fmt.Errorf("%s (%s): hardcoded Secret not permitted in bootstrap Git repo", p, name)
+			case kind == "Namespace" && name == "local-path-storage":
+				localPathNS = doc
 			case kind == "Kustomization" && strings.HasPrefix(apiVer, "kustomize.toolkit.fluxcd.io/"):
 				kustomizations[name] = doc
 			case kind == "Receiver" && strings.HasPrefix(apiVer, "notification.toolkit.fluxcd.io/"):
@@ -396,9 +403,24 @@ func ValidateBootstrapDAG(repoRoot string) error {
 		}
 	}
 
+	if stage1KS, ok := kustomizations["ark-stage-1-csi-git"]; ok {
+		if waitVal, hasWait := nestedBool(stage1KS, "spec", "wait"); !hasWait || waitVal {
+			return fmt.Errorf("ark-stage-1-csi-git spec.wait must be false to avoid WaitForFirstConsumer deadlock")
+		}
+	}
+	if localPathNS == nil {
+		return fmt.Errorf("missing Namespace local-path-storage")
+	}
+	if enforce, _ := nestedMap(localPathNS, "metadata", "labels")["pod-security.kubernetes.io/enforce"].(string); enforce != "privileged" {
+		return fmt.Errorf("Namespace local-path-storage pod-security.kubernetes.io/enforce = %q, want privileged", enforce)
+	}
+
 	stateRepo, ok := gitRepos["ark-state-git"]
 	if !ok {
 		return fmt.Errorf("missing Flux GitRepository ark-state-git")
+	}
+	if _, hasInsecure := nestedMap(stateRepo, "spec")["insecure"]; hasInsecure {
+		return fmt.Errorf("ark-state-git must not set unsupported spec.insecure in Flux source v1 CRD")
 	}
 	expectedURL := "https://ark-control-plane.ark-system.svc.cluster.local:8443/internal/git/state.git"
 	if got := nestedString(stateRepo, "spec", "url"); got != expectedURL {

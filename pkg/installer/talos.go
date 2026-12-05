@@ -161,6 +161,9 @@ func patchCreateMachineConfig(doc map[string]any, cfg InstallerConfig, secrets C
 		},
 	}
 	machine["kubelet"] = map[string]any{
+		"nodeIP": map[string]any{
+			"validSubnets": buildKubeletValidSubnets(cfg),
+		},
 		"extraMounts": []map[string]any{
 			bindMountSrc("/var/lib/openvswitch/etc", "/etc/openvswitch"),
 			bindMount("/var/run/openvswitch"),
@@ -218,6 +221,15 @@ func patchCreateMachineConfig(doc map[string]any, cfg InstallerConfig, secrets C
 	}
 	cluster["inlineManifests"] = inlines
 	return nil
+}
+
+func buildKubeletValidSubnets(cfg InstallerConfig) []string {
+	if cfg.NetworkMode == "static" {
+		if _, ipNet, err := net.ParseCIDR(strings.TrimSpace(cfg.IPCIDR)); err == nil {
+			return []string{ipNet.String(), "!100.64.0.0/16", "!10.244.0.0/16"}
+		}
+	}
+	return []string{"0.0.0.0/0", "!100.64.0.0/16", "!10.244.0.0/16"}
 }
 
 func buildNodeLabels(cfg InstallerConfig) map[string]string {

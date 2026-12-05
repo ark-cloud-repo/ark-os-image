@@ -256,4 +256,72 @@ func TestInteractiveWizardScriptedCreate(t *testing.T) {
 	if cfg.Mode != "create" || cfg.Hostname != "ark-tui-01" || cfg.Disk != "/dev/vda" || cfg.ClusterName != "ark-tui-cluster" {
 		t.Fatalf("unexpected wizard config: %+v", cfg)
 	}
+	if !strings.Contains(out.String(), InstallerVersion) {
+		t.Fatalf("expected TUI banner to contain %s, got:\n%s", InstallerVersion, out.String())
+	}
+}
+
+func TestMachineConfigSetsKubeletValidSubnets(t *testing.T) {
+	secrets, err := GenerateClusterSecrets("SubnetTest#2026")
+	if err != nil {
+		t.Fatalf("GenerateClusterSecrets: %v", err)
+	}
+
+	staticRaw, err := BuildCreateMachineConfig(InstallerConfig{
+		Mode:          "create",
+		Role:          "all-in-one",
+		NetworkMode:   "static",
+		IPCIDR:        "192.168.200.72/24",
+		Gateway:       "192.168.200.1",
+		Disk:          "/dev/sda",
+		Hostname:      "ark-lab-01",
+		ClusterName:   "ark-cluster",
+		AdminPassword: "SubnetTest#2026",
+	}, secrets)
+	if err != nil {
+		t.Fatalf("BuildCreateMachineConfig static: %v", err)
+	}
+	var staticDoc map[string]any
+	if err := yaml.Unmarshal(staticRaw, &staticDoc); err != nil {
+		t.Fatalf("unmarshal static yaml: %v", err)
+	}
+	staticKubelet := staticDoc["machine"].(map[string]any)["kubelet"].(map[string]any)
+	staticSubnets := staticKubelet["nodeIP"].(map[string]any)["validSubnets"].([]any)
+	wantStatic := []string{"192.168.200.0/24", "!100.64.0.0/16", "!10.244.0.0/16"}
+	if len(staticSubnets) != len(wantStatic) {
+		t.Fatalf("static validSubnets = %v, want %v", staticSubnets, wantStatic)
+	}
+	for i, w := range wantStatic {
+		if staticSubnets[i] != w {
+			t.Fatalf("static validSubnets = %v, want %v", staticSubnets, wantStatic)
+		}
+	}
+
+	dhcpRaw, err := BuildCreateMachineConfig(InstallerConfig{
+		Mode:          "create",
+		Role:          "all-in-one",
+		NetworkMode:   "dhcp",
+		Disk:          "/dev/sda",
+		Hostname:      "ark-dhcp-01",
+		ClusterName:   "ark-cluster",
+		AdminPassword: "SubnetTest#2026",
+	}, secrets)
+	if err != nil {
+		t.Fatalf("BuildCreateMachineConfig dhcp: %v", err)
+	}
+	var dhcpDoc map[string]any
+	if err := yaml.Unmarshal(dhcpRaw, &dhcpDoc); err != nil {
+		t.Fatalf("unmarshal dhcp yaml: %v", err)
+	}
+	dhcpKubelet := dhcpDoc["machine"].(map[string]any)["kubelet"].(map[string]any)
+	dhcpSubnets := dhcpKubelet["nodeIP"].(map[string]any)["validSubnets"].([]any)
+	wantDHCP := []string{"0.0.0.0/0", "!100.64.0.0/16", "!10.244.0.0/16"}
+	if len(dhcpSubnets) != len(wantDHCP) {
+		t.Fatalf("dhcp validSubnets = %v, want %v", dhcpSubnets, wantDHCP)
+	}
+	for i, w := range wantDHCP {
+		if dhcpSubnets[i] != w {
+			t.Fatalf("dhcp validSubnets = %v, want %v", dhcpSubnets, wantDHCP)
+		}
+	}
 }

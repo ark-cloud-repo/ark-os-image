@@ -6,9 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
 	"strings"
 	"time"
 )
+
+const InstallerVersion = "v0.2.1"
 
 func ExecuteInstall(ctx context.Context, cfg InstallerConfig) (InstallSummary, error) {
 	cfg = ApplyDefaults(cfg)
@@ -58,7 +62,7 @@ func RunInteractiveWizard(r io.Reader, w io.Writer, defaults InstallerConfig) (I
 	reader := bufio.NewReader(r)
 
 	_, _ = fmt.Fprintln(w, "\033[1;36m============================================================\033[0m")
-	_, _ = fmt.Fprintln(w, "\033[1;36m   Ark Cloud OS v0.2.0 Live Installer (Talos v1.9.5)        \033[0m")
+	_, _ = fmt.Fprintf(w, "\033[1;36m   Ark Cloud OS %s Live Installer (Talos v1.9.5)        \033[0m\n", InstallerVersion)
 	_, _ = fmt.Fprintln(w, "\033[1;36m============================================================\033[0m")
 
 	disks, _ := DetectBlockDevices()
@@ -140,7 +144,7 @@ func RunInteractiveWizard(r io.Reader, w io.Writer, defaults InstallerConfig) (I
 		if err != nil {
 			return cfg, err
 		}
-		cfg.AdminPassword, err = promptLine(reader, w, "Admin Password", cfg.AdminPassword, true)
+		cfg.AdminPassword, err = promptSecretLine(r, reader, w, "Admin Password", cfg.AdminPassword, true)
 		if err != nil {
 			return cfg, err
 		}
@@ -235,6 +239,24 @@ func promptLine(reader *bufio.Reader, w io.Writer, label, defaultVal string, req
 		}
 		_, _ = fmt.Fprintf(w, "%s cannot be empty.\n", label)
 	}
+}
+
+func promptSecretLine(r io.Reader, reader *bufio.Reader, w io.Writer, label, defaultVal string, required bool) (string, error) {
+	if f, ok := r.(*os.File); ok {
+		if info, err := f.Stat(); err == nil && (info.Mode()&os.ModeCharDevice) != 0 {
+			cmd := exec.Command("stty", "-echo")
+			cmd.Stdin = f
+			if cmd.Run() == nil {
+				defer func() {
+					restore := exec.Command("stty", "echo")
+					restore.Stdin = f
+					_ = restore.Run()
+					_, _ = fmt.Fprintln(w)
+				}()
+			}
+		}
+	}
+	return promptLine(reader, w, label, defaultVal, required)
 }
 
 func promptDisk(reader *bufio.Reader, w io.Writer, disks []BlockDevice, defaultDisk string) (string, error) {
