@@ -164,5 +164,34 @@ func FetchJoinMachineConfig(ctx context.Context, cfg InstallerConfig) ([]byte, e
 		return nil, errors.New("join response machine_config_yaml parsed to empty document")
 	}
 
-	return []byte(parsed.MachineConfigYAML), nil
+	ensureJoinKubeletValidSubnets(doc, cfg)
+	out, err := yaml.Marshal(doc)
+	if err != nil {
+		return nil, fmt.Errorf("marshal join machine_config_yaml: %w", err)
+	}
+	return out, nil
+}
+
+func ensureJoinKubeletValidSubnets(doc map[string]any, cfg InstallerConfig) {
+	machine := ensureMap(doc, "machine")
+	kubelet := ensureMap(machine, "kubelet")
+	nodeIP := ensureMap(kubelet, "nodeIP")
+	existing, ok := nodeIP["validSubnets"].([]any)
+	hasCGNATExclude := false
+	hasPodExclude := false
+	if ok {
+		for _, item := range existing {
+			if s, ok := item.(string); ok {
+				if s == "!100.64.0.0/16" {
+					hasCGNATExclude = true
+				}
+				if s == "!10.244.0.0/16" {
+					hasPodExclude = true
+				}
+			}
+		}
+	}
+	if !hasCGNATExclude || !hasPodExclude {
+		nodeIP["validSubnets"] = buildKubeletValidSubnets(cfg)
+	}
 }

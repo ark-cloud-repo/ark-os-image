@@ -1,6 +1,8 @@
 name: Verify & Release Talos OS Image
 
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
     tags: ["v*"]
@@ -45,6 +47,7 @@ jobs:
       - name: Verify YAML, Talos configs, Bootstrap DAG & TLA+ conform
         working-directory: ark-os-image
         run: |
+          everystate -workers auto -config specs/tla/BootstrapBringup.cfg specs/tla/BootstrapBringup.tla
           go test -count=1 -v ./...
           go run ./cmd/dagverify
 

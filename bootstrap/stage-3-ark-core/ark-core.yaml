@@ -31,6 +31,8 @@ spec:
             - --namespace=ark-system
             - --lease-name=ark-gitengine-lock
             - --tls-enabled=true
+            - --tls-cert=/etc/ark/tls/tls.crt
+            - --tls-key=/etc/ark/tls/tls.key
             - --require-auth=true
             - --seed-demo=false
             - --flux-webhook-url=http://notification-controller.flux-system.svc.cluster.local./hook/ark-tenant-webhook
@@ -89,10 +91,16 @@ spec:
           volumeMounts:
             - name: state-git
               mountPath: /var/lib/ark
+            - name: control-plane-tls
+              mountPath: /etc/ark/tls
+              readOnly: true
       volumes:
         - name: state-git
           persistentVolumeClaim:
             claimName: ark-state-git
+        - name: control-plane-tls
+          secret:
+            secretName: ark-control-plane-tls
 ---
 apiVersion: v1
 kind: Service

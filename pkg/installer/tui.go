@@ -6,13 +6,23 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 )
 
 const InstallerVersion = "v0.2.1"
+
+var runSttyFunc = func(f *os.File, args ...string) ([]byte, error) {
+	cmd := exec.Command("stty", args...)
+	cmd.Stdin = f
+	return cmd.CombinedOutput()
+}
 
 func ExecuteInstall(ctx context.Context, cfg InstallerConfig) (InstallSummary, error) {
 	cfg = ApplyDefaults(cfg)
@@ -23,7 +33,13 @@ func ExecuteInstall(ctx context.Context, cfg InstallerConfig) (InstallSummary, e
 	var userData []byte
 	var err error
 	if cfg.Mode == "create" {
-		secrets, secErr := GenerateClusterSecrets(cfg.AdminPassword)
+		var extraIPs []string
+		if cfg.NetworkMode == "static" {
+			if ip, _, parseErr := net.ParseCIDR(strings.TrimSpace(cfg.IPCIDR)); parseErr == nil {
+				extraIPs = append(extraIPs, ip.String())
+			}
+		}
+		secrets, secErr := GenerateClusterSecrets(cfg.AdminPassword, extraIPs...)
 		if secErr != nil {
 			return InstallSummary{}, secErr
 		}
@@ -244,19 +260,67 @@ func promptLine(reader *bufio.Reader, w io.Writer, label, defaultVal string, req
 func promptSecretLine(r io.Reader, reader *bufio.Reader, w io.Writer, label, defaultVal string, required bool) (string, error) {
 	if f, ok := r.(*os.File); ok {
 		if info, err := f.Stat(); err == nil && (info.Mode()&os.ModeCharDevice) != 0 {
-			cmd := exec.Command("stty", "-echo")
-			cmd.Stdin = f
-			if cmd.Run() == nil {
-				defer func() {
-					restore := exec.Command("stty", "echo")
-					restore.Stdin = f
-					_ = restore.Run()
+			savedRaw, err := runSttyFunc(f, "-g")
+			if err != nil {
+				return "", fmt.Errorf("cannot read terminal state before password prompt: %w", err)
+			}
+			savedState := strings.TrimSpace(string(savedRaw))
+			if savedState == "" {
+				return "", errors.New("stty -g returned empty terminal state")
+			}
+
+			var restoreOnce sync.Once
+			restore := func() {
+				restoreOnce.Do(func() {
+					_, _ = runSttyFunc(f, savedState)
 					_, _ = fmt.Fprintln(w)
-				}()
+				})
+			}
+
+			sigCh := make(chan os.Signal, 1)
+			signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+			doneCh := make(chan struct{})
+			go func() {
+				select {
+				case <-sigCh:
+					restore()
+				case <-doneCh:
+				}
+			}()
+			defer func() {
+				close(doneCh)
+				signal.Stop(sigCh)
+				restore()
+			}()
+
+			if out, err := runSttyFunc(f, "-echo"); err != nil {
+				return "", fmt.Errorf("failed to disable TTY echo for password prompt: %w (%s)", err, strings.TrimSpace(string(out)))
 			}
 		}
 	}
-	return promptLine(reader, w, label, defaultVal, required)
+
+	for {
+		if defaultVal != "" {
+			_, _ = fmt.Fprintf(w, "%s [configured]: ", label)
+		} else {
+			_, _ = fmt.Fprintf(w, "%s: ", label)
+		}
+		line, err := reader.ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return "", err
+		}
+		val := strings.TrimSpace(line)
+		if val == "" {
+			val = defaultVal
+		}
+		if val != "" || !required {
+			return val, nil
+		}
+		if errors.Is(err, io.EOF) {
+			return "", fmt.Errorf("%s is required", label)
+		}
+		_, _ = fmt.Fprintf(w, "%s cannot be empty.\n", label)
+	}
 }
 
 func promptDisk(reader *bufio.Reader, w io.Writer, disks []BlockDevice, defaultDisk string) (string, error) {

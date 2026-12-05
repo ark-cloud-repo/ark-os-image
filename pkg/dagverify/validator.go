@@ -309,13 +309,32 @@ func stringSetFromSlice(items []any) map[string]bool {
 	return out
 }
 
+func normalizeBootstrapRelPath(raw string) string {
+	cleaned := filepath.ToSlash(filepath.Clean(strings.TrimSpace(raw)))
+	if cleaned == "." {
+		return "."
+	}
+	if !strings.HasPrefix(cleaned, "./") && !strings.HasPrefix(cleaned, "/") {
+		cleaned = "./" + cleaned
+	}
+	return cleaned
+}
+
+func pathContainsDirOrSubdir(base, candidate string) bool {
+	return candidate == base || strings.HasPrefix(candidate, base+"/")
+}
+
 func ValidateBootstrapDAG(repoRoot string) error {
 	bootstrapDir := filepath.Join(repoRoot, "bootstrap")
 	kustomizations := make(map[string]map[string]any)
 	receivers := make(map[string]map[string]any)
 	gitRepos := make(map[string]map[string]any)
+	hasPVC := make(map[string]bool)
+	hasSuspendedHelmRelease := make(map[string]bool)
+	childKustomizations := make(map[string][]string)
 	var kubevirtDoc map[string]any
 	var localPathNS map[string]any
+	var arkCoreDeploy map[string]any
 
 	err := filepath.WalkDir(bootstrapDir, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -324,6 +343,11 @@ func ValidateBootstrapDAG(repoRoot string) error {
 		if d.IsDir() || (filepath.Ext(p) != ".yaml" && filepath.Ext(p) != ".yml") {
 			return nil
 		}
+		relDirRaw, relErr := filepath.Rel(repoRoot, filepath.Dir(p))
+		if relErr != nil {
+			return relErr
+		}
+		relDir := normalizeBootstrapRelPath(relDirRaw)
 		docs, err := ParseYAMLDocuments(p)
 		if err != nil {
 			return err
@@ -337,10 +361,19 @@ func ValidateBootstrapDAG(repoRoot string) error {
 			switch {
 			case kind == "Secret":
 				return fmt.Errorf("%s (%s): hardcoded Secret not permitted in bootstrap Git repo", p, name)
+			case kind == "PersistentVolumeClaim":
+				hasPVC[relDir] = true
+			case kind == "HelmRelease" && strings.Contains(apiVer, "helm.toolkit.fluxcd.io/"):
+				if sus, ok := nestedBool(doc, "spec", "suspend"); ok && sus {
+					hasSuspendedHelmRelease[relDir] = true
+				}
 			case kind == "Namespace" && name == "local-path-storage":
 				localPathNS = doc
+			case kind == "Deployment" && name == "ark-control-plane":
+				arkCoreDeploy = doc
 			case kind == "Kustomization" && strings.HasPrefix(apiVer, "kustomize.toolkit.fluxcd.io/"):
 				kustomizations[name] = doc
+				childKustomizations[relDir] = append(childKustomizations[relDir], name)
 			case kind == "Receiver" && strings.HasPrefix(apiVer, "notification.toolkit.fluxcd.io/"):
 				receivers[name] = doc
 			case kind == "GitRepository" && strings.HasPrefix(apiVer, "source.toolkit.fluxcd.io/"):
@@ -403,16 +436,43 @@ func ValidateBootstrapDAG(repoRoot string) error {
 		}
 	}
 
-	if stage1KS, ok := kustomizations["ark-stage-1-csi-git"]; ok {
-		if waitVal, hasWait := nestedBool(stage1KS, "spec", "wait"); !hasWait || waitVal {
-			return fmt.Errorf("ark-stage-1-csi-git spec.wait must be false to avoid WaitForFirstConsumer deadlock")
+	for _, noWaitStage := range []struct {
+		name   string
+		reason string
+	}{
+		{name: "ark-stage-1-csi-git", reason: "avoid WaitForFirstConsumer deadlock"},
+		{name: "ark-stage-3-ark-core", reason: "avoid parent-child Kustomization readiness deadlock"},
+	} {
+		if stageKS, ok := kustomizations[noWaitStage.name]; ok {
+			if waitVal, hasWait := nestedBool(stageKS, "spec", "wait"); !hasWait || waitVal {
+				return fmt.Errorf("%s spec.wait must be false to %s", noWaitStage.name, noWaitStage.reason)
+			}
 		}
 	}
+
+	if err := validateKustomizationWaitAndCycles(kustomizations, hasPVC, hasSuspendedHelmRelease, childKustomizations); err != nil {
+		return err
+	}
+
 	if localPathNS == nil {
 		return fmt.Errorf("missing Namespace local-path-storage")
 	}
-	if enforce, _ := nestedMap(localPathNS, "metadata", "labels")["pod-security.kubernetes.io/enforce"].(string); enforce != "privileged" {
-		return fmt.Errorf("Namespace local-path-storage pod-security.kubernetes.io/enforce = %q, want privileged", enforce)
+	psaLabels := nestedMap(localPathNS, "metadata", "labels")
+	for _, want := range []struct {
+		key string
+		val string
+	}{
+		{key: "pod-security.kubernetes.io/enforce", val: "privileged"},
+		{key: "pod-security.kubernetes.io/audit", val: "baseline"},
+		{key: "pod-security.kubernetes.io/warn", val: "baseline"},
+	} {
+		if got, _ := psaLabels[want.key].(string); got != want.val {
+			return fmt.Errorf("Namespace local-path-storage %s = %q, want %s", want.key, got, want.val)
+		}
+	}
+
+	if err := validateControlPlaneTLSManifest(arkCoreDeploy); err != nil {
+		return err
 	}
 
 	stateRepo, ok := gitRepos["ark-state-git"]
@@ -477,6 +537,164 @@ func ValidateBootstrapDAG(repoRoot string) error {
 		return err
 	}
 	return nil
+}
+
+func validateKustomizationWaitAndCycles(
+	kustomizations map[string]map[string]any,
+	hasPVC map[string]bool,
+	hasSuspendedHelmRelease map[string]bool,
+	childKustomizations map[string][]string,
+) error {
+	names := make([]string, 0, len(kustomizations))
+	for name := range kustomizations {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	edges := make(map[string][]string, len(kustomizations))
+	for _, ksName := range names {
+		doc := kustomizations[ksName]
+		for _, dep := range dependencyNames(doc) {
+			edges[ksName] = append(edges[ksName], dep)
+		}
+		waitVal, hasWait := nestedBool(doc, "spec", "wait")
+		if !hasWait || !waitVal {
+			continue
+		}
+		normPath := normalizeBootstrapRelPath(nestedString(doc, "spec", "path"))
+		srcName := nestedString(doc, "spec", "sourceRef", "name")
+		if srcName != "ark-bootstrap" && !strings.HasPrefix(normPath, "./bootstrap") {
+			continue
+		}
+		for dir, flag := range hasPVC {
+			if flag && pathContainsDirOrSubdir(normPath, dir) {
+				return fmt.Errorf("Kustomization %s sets wait=true on path %s containing PersistentVolumeClaim (%s)", ksName, normPath, dir)
+			}
+		}
+		for dir, flag := range hasSuspendedHelmRelease {
+			if flag && pathContainsDirOrSubdir(normPath, dir) {
+				return fmt.Errorf("Kustomization %s sets wait=true on path %s containing suspended HelmRelease (%s)", ksName, normPath, dir)
+			}
+		}
+		var childDirs []string
+		for dir := range childKustomizations {
+			if pathContainsDirOrSubdir(normPath, dir) {
+				childDirs = append(childDirs, dir)
+			}
+		}
+		sort.Strings(childDirs)
+		for _, dir := range childDirs {
+			for _, childKS := range childKustomizations[dir] {
+				if childKS != ksName {
+					return fmt.Errorf("Kustomization %s sets wait=true on path %s containing child Kustomization %s", ksName, normPath, childKS)
+				}
+			}
+		}
+	}
+
+	for _, ksName := range names {
+		doc := kustomizations[ksName]
+		waitVal, hasWait := nestedBool(doc, "spec", "wait")
+		if !hasWait || !waitVal {
+			continue
+		}
+		normPath := normalizeBootstrapRelPath(nestedString(doc, "spec", "path"))
+		srcName := nestedString(doc, "spec", "sourceRef", "name")
+		if srcName != "ark-bootstrap" && !strings.HasPrefix(normPath, "./bootstrap") {
+			continue
+		}
+		for dir, children := range childKustomizations {
+			if pathContainsDirOrSubdir(normPath, dir) {
+				for _, childKS := range children {
+					if childKS != ksName {
+						edges[ksName] = append(edges[ksName], childKS)
+					}
+				}
+			}
+		}
+	}
+
+	const (
+		unvisited = 0
+		visiting  = 1
+		visited   = 2
+	)
+	state := make(map[string]int, len(kustomizations))
+	var dfs func(node string, stack []string) error
+	dfs = func(node string, stack []string) error {
+		switch state[node] {
+		case visiting:
+			return fmt.Errorf("bootstrap Kustomization dependency cycle detected: %s -> %s", strings.Join(stack, " -> "), node)
+		case visited:
+			return nil
+		}
+		state[node] = visiting
+		nextStack := append(stack, node)
+		deps := append([]string(nil), edges[node]...)
+		sort.Strings(deps)
+		for _, dep := range deps {
+			if err := dfs(dep, nextStack); err != nil {
+				return err
+			}
+		}
+		state[node] = visited
+		return nil
+	}
+	for _, ksName := range names {
+		if err := dfs(ksName, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateControlPlaneTLSManifest(deploy map[string]any) error {
+	if deploy == nil {
+		return fmt.Errorf("missing Deployment ark-control-plane")
+	}
+	podSpec := nestedMap(deploy, "spec", "template", "spec")
+	var cpContainer map[string]any
+	for _, raw := range nestedSlice(podSpec, "containers") {
+		if c, ok := raw.(map[string]any); ok {
+			if n, _ := c["name"].(string); n == "ark-control-plane" {
+				cpContainer = c
+				break
+			}
+		}
+	}
+	if cpContainer == nil {
+		return fmt.Errorf("Deployment ark-control-plane missing container ark-control-plane")
+	}
+	argsRaw, _ := cpContainer["args"].([]any)
+	argsSet := stringSetFromSlice(argsRaw)
+	for _, reqArg := range []string{"--tls-cert=/etc/ark/tls/tls.crt", "--tls-key=/etc/ark/tls/tls.key"} {
+		if !argsSet[reqArg] {
+			return fmt.Errorf("ark-control-plane container missing required arg %s", reqArg)
+		}
+	}
+	var tlsVolName string
+	mountsRaw, _ := cpContainer["volumeMounts"].([]any)
+	for _, raw := range mountsRaw {
+		if m, ok := raw.(map[string]any); ok {
+			if mp, _ := m["mountPath"].(string); mp == "/etc/ark/tls" {
+				tlsVolName, _ = m["name"].(string)
+				break
+			}
+		}
+	}
+	if tlsVolName == "" {
+		return fmt.Errorf("ark-control-plane container missing volumeMount at /etc/ark/tls")
+	}
+	for _, raw := range nestedSlice(podSpec, "volumes") {
+		if v, ok := raw.(map[string]any); ok {
+			if vn, _ := v["name"].(string); vn == tlsVolName {
+				if secName := nestedString(v, "secret", "secretName"); secName == "ark-control-plane-tls" {
+					return nil
+				}
+			}
+		}
+	}
+	return fmt.Errorf("Deployment ark-control-plane volume %q must bind secret ark-control-plane-tls", tlsVolName)
 }
 
 func validateStateTemplate(repoRoot string) error {
