@@ -96,7 +96,7 @@ func startMockControlPlaneTLSServer(t *testing.T, chainPEM, keyPEM []byte) (stri
 	return endpoint, srv.Close
 }
 
-func makeKSObs(name string, ready bool, gen, obsGen int64) FluxKustomizationObs {
+func makeKSObs(name string, ready bool, gen, obsGen int64, appliedRev ...string) FluxKustomizationObs {
 	status := "False"
 	if ready {
 		status = "True"
@@ -104,6 +104,9 @@ func makeKSObs(name string, ready bool, gen, obsGen int64) FluxKustomizationObs 
 	var out FluxKustomizationObs
 	out.Metadata = K8sObjectMeta{Name: name, Namespace: "flux-system", Generation: gen}
 	out.Status.ObservedGeneration = obsGen
+	if len(appliedRev) > 0 {
+		out.Status.LastAppliedRevision = appliedRev[0]
+	}
 	out.Status.Conditions = []K8sCondition{{Type: "Ready", Status: status, ObservedGeneration: obsGen}}
 	return out
 }
@@ -161,7 +164,8 @@ func buildFullConvergedSnapshots(caB64, leafB64, tlsB64 string, includeTLSSecret
 		fullSecrets = append(fullSecrets, K8sSecretObs{Metadata: K8sObjectMeta{Name: "ark-control-plane-tls", Namespace: "ark-system"}, Data: map[string]string{"tls.crt": tlsB64}})
 	}
 	probe := &TLSProbeObs{
-		Endpoint:         endpoint,
+		Endpoint:         "ark-control-plane.ark-system.svc.cluster.local:8443",
+		ProbeTarget:      endpoint,
 		ServerName:       "ark-control-plane.ark-system.svc.cluster.local",
 		PresentedLeafCrt: leafB64,
 	}
@@ -205,7 +209,7 @@ func buildFullConvergedSnapshots(caB64, leafB64, tlsB64 string, includeTLSSecret
 		},
 		{
 			ExpectedGitRevision: gitRev,
-			Kustomizations:      []FluxKustomizationObs{makeKSObs("ark-stage-0-cni", true, 1, 1), makeKSObs("ark-stage-1-csi-git", true, 1, 1), makeKSObs("ark-stage-2-kubevirt", true, 1, 1), makeKSObs("ark-stage-3-ark-core", true, 1, 1), makeKSObs("ark-tenants", true, 1, 1), makeKSObs("ark-static-infra", true, 1, 1)},
+			Kustomizations:      []FluxKustomizationObs{makeKSObs("ark-stage-0-cni", true, 1, 1), makeKSObs("ark-stage-1-csi-git", true, 1, 1), makeKSObs("ark-stage-2-kubevirt", true, 1, 1), makeKSObs("ark-stage-3-ark-core", true, 1, 1), makeKSObs("ark-tenants", true, 1, 1, gitRev), makeKSObs("ark-static-infra", true, 1, 1, gitRev)},
 			GitRepositories:     []FluxGitRepositoryObs{makeGitRepoObs("ark-state-git", true, true, gitRev, 1, 1)},
 			Deployments:         []K8sDeploymentObs{makeDepObs("local-path-storage", "local-path-provisioner", 1, 1, 1), makeDepObs("ark-system", "ark-control-plane", 1, 1, 1)},
 			PVCs:                []K8sPVCObs{makePVCObs("ark-system", "ark-state-git", "Bound")},
@@ -246,7 +250,7 @@ func TestCaptureFluxBringupScriptStripsSecretsAndCapturesLeafCert(t *testing.T) 
 	if err != nil {
 		t.Fatalf("FindRepoRoot: %v", err)
 	}
-	_, _, chainPEM, keyPEM, caB64, _, chainB64, keyB64 := makeCertChainWithLeafB64(t)
+	_, _, chainPEM, keyPEM, caB64, _, chainB64, _ := makeCertChainWithLeafB64(t)
 	endpoint, closeSrv := startMockControlPlaneTLSServer(t, chainPEM, keyPEM)
 	defer closeSrv()
 
@@ -263,11 +267,10 @@ func TestCaptureFluxBringupScriptStripsSecretsAndCapturesLeafCert(t *testing.T) 
 			_ = os.MkdirAll(binDir, 0o755)
 			outFile := filepath.Join(tmp, "captured.json")
 
-			tlsSecretJSON := "{}"
+			tlsCrtOut := ""
 			if tc.includeTLSSecret {
-				tlsSecretJSON = `{"metadata":{"name":"ark-control-plane-tls","namespace":"ark-system"},"data":{"tls.crt":"` + chainB64 + `","tls.key":"` + keyB64 + `","ca.crt":"` + caB64 + `"}}`
+				tlsCrtOut = chainB64
 			}
-			gitSecretJSON := `{"metadata":{"name":"ark-git-internal-token","namespace":"flux-system"},"data":{"ca.crt":"` + caB64 + `","username":"YXJr","password":"c2VjcmV0LXBhc3M="}}`
 
 			fakeKubectl := `#!/bin/sh
 set -eu
@@ -279,8 +282,8 @@ case "$*" in
   {"metadata":{"name":"ark-stage-1-csi-git","namespace":"flux-system","generation":1},"status":{"observedGeneration":1,"conditions":[{"type":"Ready","status":"True","observedGeneration":1}]}},
   {"metadata":{"name":"ark-stage-2-kubevirt","namespace":"flux-system","generation":1},"status":{"observedGeneration":1,"conditions":[{"type":"Ready","status":"True","observedGeneration":1}]}},
   {"metadata":{"name":"ark-stage-3-ark-core","namespace":"flux-system","generation":1},"status":{"observedGeneration":1,"conditions":[{"type":"Ready","status":"True","observedGeneration":1}]}},
-  {"metadata":{"name":"ark-tenants","namespace":"flux-system","generation":1},"status":{"observedGeneration":1,"conditions":[{"type":"Ready","status":"True","observedGeneration":1}]}},
-  {"metadata":{"name":"ark-static-infra","namespace":"flux-system","generation":1},"status":{"observedGeneration":1,"conditions":[{"type":"Ready","status":"True","observedGeneration":1}]}}
+  {"metadata":{"name":"ark-tenants","namespace":"flux-system","generation":1},"status":{"observedGeneration":1,"lastAppliedRevision":"main@sha1:0123456789abcdef0123456789abcdef01234567","conditions":[{"type":"Ready","status":"True","observedGeneration":1}]}},
+  {"metadata":{"name":"ark-static-infra","namespace":"flux-system","generation":1},"status":{"observedGeneration":1,"lastAppliedRevision":"main@sha1:0123456789abcdef0123456789abcdef01234567","conditions":[{"type":"Ready","status":"True","observedGeneration":1}]}}
 ]}
 EOF
     ;;
@@ -305,10 +308,26 @@ EOF
 EOF
     ;;
   *"ark-git-internal-token"*)
-    printf '%s\n' '` + gitSecretJSON + `'
+    case "$*" in
+      *"jsonpath={.data.ca\\.crt}"*)
+        printf '%s' '` + caB64 + `'
+        ;;
+      *)
+        echo "forbidden full Secret fetch on ark-git-internal-token" >&2
+        exit 9
+        ;;
+    esac
     ;;
   *"ark-control-plane-tls"*)
-    printf '%s\n' '` + tlsSecretJSON + `'
+    case "$*" in
+      *"jsonpath={.data.tls\\.crt}"*)
+        printf '%s' '` + tlsCrtOut + `'
+        ;;
+      *)
+        echo "forbidden full Secret fetch on ark-control-plane-tls" >&2
+        exit 9
+        ;;
+    esac
     ;;
 esac
 `
@@ -316,11 +335,10 @@ esac
 				t.Fatalf("WriteFile kubectl: %v", err)
 			}
 
-			cmd := exec.Command("bash", filepath.Join(root, "scripts", "capture-flux-bringup.sh"), outFile)
+			cmd := exec.Command("bash", filepath.Join(root, "scripts", "capture-flux-bringup.sh"), "--control-plane-tls-endpoint", endpoint, outFile)
 			cmd.Env = append(
 				os.Environ(),
 				"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
-				"ARK_CONTROL_PLANE_HTTPS_ENDPOINT="+endpoint,
 				"ARK_EXPECTED_GIT_REVISION=main@sha1:0123456789abcdef0123456789abcdef01234567",
 				"ARK_CAPTURE_TIMEOUT_SECS=15",
 				"ARK_CAPTURE_POLL_SECS=1",
@@ -334,9 +352,9 @@ esac
 			if err != nil {
 				t.Fatalf("ReadFile captured: %v", err)
 			}
-			for _, forbidden := range []string{"password", "username", "tls.key", "c2VjcmV0"} {
+			for _, forbidden := range []string{"password", "username", "tls.key", "c2VjcmV0", "30443"} {
 				if bytes.Contains(raw, []byte(forbidden)) {
-					t.Fatalf("captured JSON leaked forbidden field %q", forbidden)
+					t.Fatalf("captured JSON leaked or targeted forbidden value %q", forbidden)
 				}
 			}
 
@@ -424,6 +442,186 @@ func TestBuildBringupTraceGuardsAndNegativeCases(t *testing.T) {
 		raw, _ := json.Marshal(snaps)
 		if _, err := BuildBringupTraceFromFluxJSON(raw); err == nil {
 			t.Fatal("expected mismatched expectedGitRevision to fail")
+		}
+	})
+
+	t.Run("rejects omitted expectedGitRevision", func(t *testing.T) {
+		snaps := buildFullConvergedSnapshots(caB64, leafB64, chainB64, true, endpoint)
+		for i := range snaps {
+			snaps[i].ExpectedGitRevision = ""
+		}
+		raw, _ := json.Marshal(snaps)
+		if _, err := BuildBringupTraceFromFluxJSON(raw); err == nil {
+			t.Fatal("expected omitted expectedGitRevision to fail")
+		}
+	})
+
+	t.Run("rejects trailing empty or regressed snapshot after convergence", func(t *testing.T) {
+		snaps := buildFullConvergedSnapshots(caB64, leafB64, chainB64, true, endpoint)
+		snaps = append(snaps, ClusterBringupSnapshot{
+			ExpectedGitRevision: snaps[5].ExpectedGitRevision,
+		})
+		raw, _ := json.Marshal(snaps)
+		if _, err := BuildBringupTraceFromFluxJSON(raw); err == nil {
+			t.Fatal("expected trailing empty snapshot after convergence to fail")
+		}
+
+		regressed := buildFullConvergedSnapshots(caB64, leafB64, chainB64, true, endpoint)
+		regressed[5].Kustomizations = regressed[5].Kustomizations[:4]
+		rawReg, _ := json.Marshal(regressed)
+		if _, err := BuildBringupTraceFromFluxJSON(rawReg); err == nil {
+			t.Fatal("expected final snapshot missing ark-tenants/ark-static-infra to fail")
+		}
+	})
+
+	t.Run("rejects child Kustomization missing or mismatched lastAppliedRevision", func(t *testing.T) {
+		snaps := buildFullConvergedSnapshots(caB64, leafB64, chainB64, true, endpoint)
+		snaps[5].Kustomizations[4].Status.LastAppliedRevision = ""
+		raw, _ := json.Marshal(snaps)
+		if _, err := BuildBringupTraceFromFluxJSON(raw); err == nil {
+			t.Fatal("expected ark-tenants missing lastAppliedRevision to fail")
+		}
+
+		snapsBad := buildFullConvergedSnapshots(caB64, leafB64, chainB64, true, endpoint)
+		snapsBad[5].Kustomizations[5].Status.LastAppliedRevision = "main@sha1:0000000000000000000000000000000000000000"
+		rawBad, _ := json.Marshal(snapsBad)
+		if _, err := BuildBringupTraceFromFluxJSON(rawBad); err == nil {
+			t.Fatal("expected ark-static-infra mismatched lastAppliedRevision to fail")
+		}
+	})
+
+	t.Run("rejects tlsProbe pointing at web console NodePort 30443 or wrong endpoint", func(t *testing.T) {
+		snaps := buildFullConvergedSnapshots(caB64, leafB64, chainB64, true, endpoint)
+		badProbe := *snaps[5].TLSProbe
+		badProbe.Endpoint = "192.168.200.72:30443"
+		snaps[5].TLSProbe = &badProbe
+		raw, _ := json.Marshal(snaps)
+		if _, err := BuildBringupTraceFromFluxJSON(raw); err == nil {
+			t.Fatal("expected tlsProbe targeting 30443 to fail")
+		}
+	})
+
+	t.Run("capture script refuses 30443 endpoint and missing expected revision", func(t *testing.T) {
+		wd, err := os.Getwd()
+		if err != nil {
+			t.Fatalf("Getwd: %v", err)
+		}
+		root, err := FindRepoRoot(wd)
+		if err != nil {
+			t.Fatalf("FindRepoRoot: %v", err)
+		}
+		scriptPath := filepath.Join(root, "scripts", "capture-flux-bringup.sh")
+		outFile := filepath.Join(t.TempDir(), "out.json")
+
+		cmd30443 := exec.Command("bash", scriptPath, "--control-plane-tls-endpoint", "127.0.0.1:30443", "--expected-git-revision", "main@sha1:abc", outFile)
+		if _, err := cmd30443.CombinedOutput(); err == nil {
+			t.Fatal("expected capture-flux-bringup.sh to refuse :30443 web console NodePort")
+		}
+
+		cmdNoRev := exec.Command("bash", scriptPath, "--control-plane-tls-endpoint", endpoint, outFile)
+		cmdNoRev.Env = append(os.Environ(), "ARK_EXPECTED_GIT_REVISION=")
+		if _, err := cmdNoRev.CombinedOutput(); err == nil {
+			t.Fatal("expected capture-flux-bringup.sh to require non-empty expectedGitRevision")
+		}
+	})
+
+	t.Run("default capture uses kubectl port-forward to control-plane service 8443", func(t *testing.T) {
+		wd, err := os.Getwd()
+		if err != nil {
+			t.Fatalf("Getwd: %v", err)
+		}
+		root, err := FindRepoRoot(wd)
+		if err != nil {
+			t.Fatalf("FindRepoRoot: %v", err)
+		}
+		tmp := t.TempDir()
+		binDir := filepath.Join(tmp, "bin")
+		_ = os.MkdirAll(binDir, 0o755)
+		outFile := filepath.Join(tmp, "pf_captured.json")
+		_, mockPort, _ := strings.Cut(endpoint, ":")
+		if mockPort == "" {
+			t.Fatalf("invalid endpoint %q", endpoint)
+		}
+
+		fakeKubectl := `#!/bin/sh
+set -eu
+case "$*" in
+  *"port-forward svc/ark-control-plane :8443"*)
+    echo "Forwarding from 127.0.0.1:` + mockPort + ` -> 8443"
+    trap 'exit 0' TERM INT
+    while true; do sleep 1; done
+    ;;
+  *"kustomizations.kustomize.toolkit.fluxcd.io"*)
+    cat <<'EOF'
+{"items":[
+  {"metadata":{"name":"ark-stage-0-cni","namespace":"flux-system","generation":1},"status":{"observedGeneration":1,"conditions":[{"type":"Ready","status":"True","observedGeneration":1}]}},
+  {"metadata":{"name":"ark-stage-1-csi-git","namespace":"flux-system","generation":1},"status":{"observedGeneration":1,"conditions":[{"type":"Ready","status":"True","observedGeneration":1}]}},
+  {"metadata":{"name":"ark-stage-2-kubevirt","namespace":"flux-system","generation":1},"status":{"observedGeneration":1,"conditions":[{"type":"Ready","status":"True","observedGeneration":1}]}},
+  {"metadata":{"name":"ark-stage-3-ark-core","namespace":"flux-system","generation":1},"status":{"observedGeneration":1,"conditions":[{"type":"Ready","status":"True","observedGeneration":1}]}},
+  {"metadata":{"name":"ark-tenants","namespace":"flux-system","generation":1},"status":{"observedGeneration":1,"lastAppliedRevision":"main@sha1:0123456789abcdef0123456789abcdef01234567","conditions":[{"type":"Ready","status":"True","observedGeneration":1}]}},
+  {"metadata":{"name":"ark-static-infra","namespace":"flux-system","generation":1},"status":{"observedGeneration":1,"lastAppliedRevision":"main@sha1:0123456789abcdef0123456789abcdef01234567","conditions":[{"type":"Ready","status":"True","observedGeneration":1}]}}
+]}
+EOF
+    ;;
+  *"gitrepositories.source.toolkit.fluxcd.io"*)
+    cat <<'EOF'
+{"items":[
+  {"metadata":{"name":"ark-state-git","namespace":"flux-system","generation":1},"spec":{"url":"https://ark-control-plane.ark-system.svc.cluster.local:8443/internal/git/state.git","secretRef":{"name":"ark-git-internal-token"}},"status":{"observedGeneration":1,"conditions":[{"type":"Ready","status":"True","observedGeneration":1}],"artifact":{"revision":"main@sha1:0123456789abcdef0123456789abcdef01234567","digest":"sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"}}}
+]}
+EOF
+    ;;
+  *"deployments"*)
+    cat <<'EOF'
+{"items":[
+  {"metadata":{"name":"local-path-provisioner","namespace":"local-path-storage","generation":1},"spec":{"replicas":1},"status":{"observedGeneration":1,"replicas":1,"readyReplicas":1}},
+  {"metadata":{"name":"ark-control-plane","namespace":"ark-system","generation":1},"spec":{"replicas":1},"status":{"observedGeneration":1,"replicas":1,"readyReplicas":1}}
+]}
+EOF
+    ;;
+  *"pvc"*)
+    cat <<'EOF'
+{"items":[{"metadata":{"name":"ark-state-git","namespace":"ark-system"},"status":{"phase":"Bound"}}]}
+EOF
+    ;;
+  *"ark-git-internal-token"*)
+    printf '%s' '` + caB64 + `'
+    ;;
+  *"ark-control-plane-tls"*)
+    printf '%s' '` + chainB64 + `'
+    ;;
+esac
+`
+		if err := os.WriteFile(filepath.Join(binDir, "kubectl"), []byte(fakeKubectl), 0o755); err != nil {
+			t.Fatalf("WriteFile kubectl: %v", err)
+		}
+
+		cmd := exec.Command("bash", filepath.Join(root, "scripts", "capture-flux-bringup.sh"), outFile)
+		cmd.Env = append(
+			os.Environ(),
+			"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+			"ARK_CONTROL_PLANE_TLS_ENDPOINT=",
+			"ARK_EXPECTED_GIT_REVISION=main@sha1:0123456789abcdef0123456789abcdef01234567",
+			"ARK_CAPTURE_TIMEOUT_SECS=15",
+			"ARK_CAPTURE_POLL_SECS=1",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("default port-forward capture failed: %v\n%s", err, string(out))
+		}
+		raw, err := os.ReadFile(outFile)
+		if err != nil {
+			t.Fatalf("ReadFile pf_captured: %v", err)
+		}
+		var snaps []ClusterBringupSnapshot
+		if err := json.Unmarshal(raw, &snaps); err != nil || len(snaps) == 0 {
+			t.Fatalf("decode pf_captured: err=%v len=%d", err, len(snaps))
+		}
+		lastProbe := snaps[len(snaps)-1].TLSProbe
+		if lastProbe == nil || lastProbe.Endpoint != "ark-control-plane.ark-system.svc.cluster.local:8443" || lastProbe.ProbeTarget != "127.0.0.1:"+mockPort {
+			t.Fatalf("unexpected port-forward tlsProbe: %+v", lastProbe)
+		}
+		if _, err := BuildBringupTraceFromFluxJSON(raw); err != nil {
+			t.Fatalf("BuildBringupTraceFromFluxJSON(port-forward capture): %v", err)
 		}
 	})
 }

@@ -461,8 +461,9 @@ type FluxArtifact struct {
 type FluxKustomizationObs struct {
 	Metadata K8sObjectMeta `json:"metadata"`
 	Status   struct {
-		ObservedGeneration int64          `json:"observedGeneration,omitempty"`
-		Conditions         []K8sCondition `json:"conditions,omitempty"`
+		ObservedGeneration  int64          `json:"observedGeneration,omitempty"`
+		LastAppliedRevision string         `json:"lastAppliedRevision,omitempty"`
+		Conditions          []K8sCondition `json:"conditions,omitempty"`
 	} `json:"status"`
 }
 
@@ -507,6 +508,7 @@ type K8sSecretObs struct {
 
 type TLSProbeObs struct {
 	Endpoint         string `json:"endpoint,omitempty"`
+	ProbeTarget      string `json:"probeTarget,omitempty"`
 	ServerName       string `json:"serverName,omitempty"`
 	PresentedLeafCrt string `json:"presentedLeafCrt"`
 }
@@ -572,7 +574,27 @@ func isKustomizationReady(items []FluxKustomizationObs, namespace, name string) 
 	return false
 }
 
+func isKustomizationReadyAtRevision(items []FluxKustomizationObs, namespace, name, expectedRev string) bool {
+	wantRev := strings.TrimSpace(expectedRev)
+	if wantRev == "" {
+		return false
+	}
+	for _, item := range items {
+		ns := strings.TrimSpace(item.Metadata.Namespace)
+		if ns == "" {
+			ns = "flux-system"
+		}
+		if item.Metadata.Name == name && ns == namespace &&
+			hasReadyConditionForGeneration(item.Metadata.Generation, item.Status.ObservedGeneration, item.Status.Conditions) &&
+			strings.TrimSpace(item.Status.LastAppliedRevision) == wantRev {
+			return true
+		}
+	}
+	return false
+}
+
 func fluxGitRepoStatus(items []FluxGitRepositoryObs, namespace, name, expectedRev string) (ready bool, hasArtifact bool, matchesExpectedRev bool) {
+	wantRev := strings.TrimSpace(expectedRev)
 	for _, item := range items {
 		ns := strings.TrimSpace(item.Metadata.Namespace)
 		if ns == "" {
@@ -582,7 +604,7 @@ func fluxGitRepoStatus(items []FluxGitRepositoryObs, namespace, name, expectedRe
 			ready = hasReadyConditionForGeneration(item.Metadata.Generation, item.Status.ObservedGeneration, item.Status.Conditions)
 			if item.Status.Artifact != nil && strings.TrimSpace(item.Status.Artifact.Revision) != "" && strings.TrimSpace(item.Status.Artifact.Digest) != "" {
 				hasArtifact = true
-				matchesExpectedRev = expectedRev == "" || strings.TrimSpace(item.Status.Artifact.Revision) == strings.TrimSpace(expectedRev)
+				matchesExpectedRev = wantRev != "" && strings.TrimSpace(item.Status.Artifact.Revision) == wantRev
 			}
 			return ready, hasArtifact, matchesExpectedRev
 		}
@@ -699,11 +721,19 @@ func verifyBringupTLS(secrets []K8sSecretObs, tlsProbe *TLSProbeObs, requirePres
 		}
 	}
 	if requirePresentedLeaf {
+		const expectedSvcEndpoint = "ark-control-plane.ark-system.svc.cluster.local:8443"
+		const expectedSNI = "ark-control-plane.ark-system.svc.cluster.local"
 		if tlsProbe == nil || strings.TrimSpace(tlsProbe.PresentedLeafCrt) == "" {
 			return false, fmt.Errorf("missing live tlsProbe.presentedLeafCrt")
 		}
-		if tlsProbe.ServerName != "" && tlsProbe.ServerName != "ark-control-plane.ark-system.svc.cluster.local" {
-			return false, fmt.Errorf("unexpected tlsProbe serverName %q", tlsProbe.ServerName)
+		if strings.TrimSpace(tlsProbe.Endpoint) != expectedSvcEndpoint {
+			return false, fmt.Errorf("tlsProbe.endpoint %q must equal %q (control-plane internal Git TLS service, not NodePort 30443)", tlsProbe.Endpoint, expectedSvcEndpoint)
+		}
+		if strings.HasSuffix(strings.TrimSpace(tlsProbe.ProbeTarget), ":30443") {
+			return false, fmt.Errorf("tlsProbe.probeTarget %q targets web console NodePort 30443 instead of control-plane 8443", tlsProbe.ProbeTarget)
+		}
+		if strings.TrimSpace(tlsProbe.ServerName) != expectedSNI {
+			return false, fmt.Errorf("unexpected tlsProbe serverName %q (want %s)", tlsProbe.ServerName, expectedSNI)
 		}
 		if err := verifyLeafAgainstRoots(tlsProbe.PresentedLeafCrt, roots); err != nil {
 			return false, fmt.Errorf("tlsProbe presented leaf: %w", err)
@@ -734,6 +764,9 @@ func BuildBringupTraceFromFluxJSON(rawJSON []byte) ([]Observation, error) {
 	for idx, snap := range snapshots {
 		if err := validatePublicOnlySecrets(snap.Secrets); err != nil {
 			return nil, fmt.Errorf("snapshot[%d]: %w", idx, err)
+		}
+		if strings.TrimSpace(snap.ExpectedGitRevision) == "" {
+			return nil, fmt.Errorf("snapshot[%d]: missing mandatory expectedGitRevision", idx)
 		}
 		if isKustomizationReady(snap.Kustomizations, "flux-system", "ark-stage-0-cni") && ctrl.stage0 == StagePending {
 			if err := ctrl.PromoteStage0(&obs); err != nil {
@@ -798,12 +831,12 @@ func BuildBringupTraceFromFluxJSON(rawJSON []byte) ([]Observation, error) {
 				}
 			}
 		}
-		if isKustomizationReady(snap.Kustomizations, "flux-system", "ark-tenants") && ctrl.tenantsState == StagePending {
+		if isKustomizationReadyAtRevision(snap.Kustomizations, "flux-system", "ark-tenants", snap.ExpectedGitRevision) && ctrl.tenantsState == StagePending {
 			if err := ctrl.ReconcileTenants(&obs); err != nil {
 				return nil, fmt.Errorf("snapshot[%d]: %w", idx, err)
 			}
 		}
-		if isKustomizationReady(snap.Kustomizations, "flux-system", "ark-static-infra") && ctrl.staticInfraState == StagePending {
+		if isKustomizationReadyAtRevision(snap.Kustomizations, "flux-system", "ark-static-infra", snap.ExpectedGitRevision) && ctrl.staticInfraState == StagePending {
 			if err := ctrl.ReconcileStaticInfra(&obs); err != nil {
 				return nil, fmt.Errorf("snapshot[%d]: %w", idx, err)
 			}
@@ -823,5 +856,48 @@ func BuildBringupTraceFromFluxJSON(rawJSON []byte) ([]Observation, error) {
 		return nil, fmt.Errorf("incomplete bringup trace: final state=%v", ctrl.snapshot())
 	}
 
+	lastSnap := snapshots[len(snapshots)-1]
+	if err := verifyFinalConvergedSnapshot(lastSnap); err != nil {
+		return nil, fmt.Errorf("final snapshot not converged: %w", err)
+	}
+
 	return obs, nil
+}
+
+func verifyFinalConvergedSnapshot(snap ClusterBringupSnapshot) error {
+	expRev := strings.TrimSpace(snap.ExpectedGitRevision)
+	if expRev == "" {
+		return fmt.Errorf("missing expectedGitRevision")
+	}
+	for _, ks := range []string{"ark-stage-0-cni", "ark-stage-1-csi-git", "ark-stage-2-kubevirt", "ark-stage-3-ark-core"} {
+		if !isKustomizationReady(snap.Kustomizations, "flux-system", ks) {
+			return fmt.Errorf("Kustomization flux-system/%s is not Ready at current generation", ks)
+		}
+	}
+	if !isDeploymentReady(snap.Deployments, "local-path-storage", "local-path-provisioner") {
+		return fmt.Errorf("Deployment local-path-storage/local-path-provisioner is not Ready at current generation")
+	}
+	if !isDeploymentReady(snap.Deployments, "ark-system", "ark-control-plane") {
+		return fmt.Errorf("Deployment ark-system/ark-control-plane is not Ready at current generation")
+	}
+	if !isPVCBound(snap.PVCs, "ark-system", "ark-state-git") {
+		return fmt.Errorf("PVC ark-system/ark-state-git is not Bound")
+	}
+	if ok, err := verifyBringupTLS(snap.Secrets, snap.TLSProbe, true); err != nil || !ok {
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("control-plane internal Git TLS verification failed")
+	}
+	gitReady, hasArtifact, matchesRev := fluxGitRepoStatus(snap.GitRepositories, "flux-system", "ark-state-git", expRev)
+	if !gitReady || !hasArtifact || !matchesRev {
+		return fmt.Errorf("GitRepository flux-system/ark-state-git is not Ready at expectedGitRevision %q", expRev)
+	}
+	if !isKustomizationReadyAtRevision(snap.Kustomizations, "flux-system", "ark-tenants", expRev) {
+		return fmt.Errorf("Kustomization flux-system/ark-tenants is not Ready at lastAppliedRevision %q", expRev)
+	}
+	if !isKustomizationReadyAtRevision(snap.Kustomizations, "flux-system", "ark-static-infra", expRev) {
+		return fmt.Errorf("Kustomization flux-system/ark-static-infra is not Ready at lastAppliedRevision %q", expRev)
+	}
+	return nil
 }
