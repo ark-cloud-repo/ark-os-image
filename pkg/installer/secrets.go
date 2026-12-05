@@ -45,7 +45,7 @@ func GenerateClusterSecrets(adminPassword string, extraIPs ...string) (ClusterSe
 	}
 	hash := HashPasswordPBKDF2(adminPassword, salt, pbkdf2Iterations)
 
-	caPEM, certPEM, keyPEM, err := generateControlPlaneTLS(extraIPs)
+	caPEM, caKeyPEM, certPEM, keyPEM, err := generateControlPlaneTLS(extraIPs)
 	if err != nil {
 		return ClusterSecrets{}, err
 	}
@@ -56,19 +56,20 @@ func GenerateClusterSecrets(adminPassword string, extraIPs ...string) (ClusterSe
 		JWTSecret:           jwtSecret,
 		AdminPasswordHash:   hash,
 		ClusterCAPEM:        caPEM,
+		ClusterCAKeyPEM:     caKeyPEM,
 		ControlPlaneCertPEM: certPEM,
 		ControlPlaneKeyPEM:  keyPEM,
 	}, nil
 }
 
-func generateControlPlaneTLS(extraIPs []string) (string, string, string, error) {
+func generateControlPlaneTLS(extraIPs []string) (string, string, string, string, error) {
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return "", "", "", fmt.Errorf("generate ca key: %w", err)
+		return "", "", "", "", fmt.Errorf("generate ca key: %w", err)
 	}
 	caSerial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 62))
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	now := time.Now().UTC()
 	caTmpl := &x509.Certificate{
@@ -86,21 +87,26 @@ func generateControlPlaneTLS(extraIPs []string) (string, string, string, error) 
 	}
 	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
 	if err != nil {
-		return "", "", "", fmt.Errorf("create ca cert: %w", err)
+		return "", "", "", "", fmt.Errorf("create ca cert: %w", err)
 	}
 	caCert, err := x509.ParseCertificate(caDER)
 	if err != nil {
-		return "", "", "", fmt.Errorf("parse ca cert: %w", err)
+		return "", "", "", "", fmt.Errorf("parse ca cert: %w", err)
 	}
 	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
+	caKeyDER, err := x509.MarshalECPrivateKey(caKey)
+	if err != nil {
+		return "", "", "", "", fmt.Errorf("marshal ca key: %w", err)
+	}
+	caKeyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: caKeyDER})
 
 	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return "", "", "", fmt.Errorf("generate leaf key: %w", err)
+		return "", "", "", "", fmt.Errorf("generate leaf key: %w", err)
 	}
 	leafSerial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 62))
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", "", err
 	}
 	ipSANs := []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")}
 	for _, raw := range extraIPs {
@@ -129,18 +135,18 @@ func generateControlPlaneTLS(extraIPs []string) (string, string, string, error) 
 	}
 	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, caCert, &leafKey.PublicKey, caKey)
 	if err != nil {
-		return "", "", "", fmt.Errorf("create leaf cert: %w", err)
+		return "", "", "", "", fmt.Errorf("create leaf cert: %w", err)
 	}
 	leafPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
 	keyDER, err := x509.MarshalECPrivateKey(leafKey)
 	if err != nil {
-		return "", "", "", fmt.Errorf("marshal leaf key: %w", err)
+		return "", "", "", "", fmt.Errorf("marshal leaf key: %w", err)
 	}
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
 
 	chainPEM := append([]byte(nil), leafPEM...)
 	chainPEM = append(chainPEM, caPEM...)
-	return string(caPEM), string(chainPEM), string(keyPEM), nil
+	return string(caPEM), string(caKeyPEM), string(chainPEM), string(keyPEM), nil
 }
 
 func HashPasswordPBKDF2(password string, salt []byte, iterations int) string {

@@ -484,6 +484,9 @@ func ValidateBootstrapDAG(repoRoot string) error {
 	if err := validateControlPlaneTLSManifest(arkCoreDeploy, fluxRoles["ark-git-ca-sync"], fluxRoleBindings["ark-git-ca-sync"]); err != nil {
 		return err
 	}
+	if err := validateFluxKustomizationReaderRBAC(fluxRoles["ark-flux-kustomization-reader"], fluxRoleBindings["ark-flux-kustomization-reader"]); err != nil {
+		return err
+	}
 
 	stateRepo, ok := gitRepos["ark-state-git"]
 	if !ok {
@@ -747,6 +750,10 @@ func validateControlPlaneTLSManifest(deploy, caRole, caRoleBinding map[string]an
 	if syncInit == nil {
 		return fmt.Errorf("Deployment ark-control-plane missing initContainer tls-sync")
 	}
+	img, _ := syncInit["image"].(string)
+	if !strings.HasPrefix(img, "alpine/k8s:1.32.") {
+		return fmt.Errorf("initContainer tls-sync image %q must pin alpine/k8s:1.32.x for Kubernetes v1.32 compatibility", img)
+	}
 	initMounts := make(map[string]bool)
 	for _, raw := range nestedSlice(syncInit, "volumeMounts") {
 		if m, ok := raw.(map[string]any); ok {
@@ -770,6 +777,9 @@ func validateControlPlaneTLSManifest(deploy, caRole, caRoleBinding map[string]an
 	cmdStr := cmdJoined.String()
 	if !strings.Contains(cmdStr, "ark-git-internal-token") || !strings.Contains(cmdStr, "ca.crt") {
 		return fmt.Errorf("initContainer tls-sync must sync ca.crt into flux-system/ark-git-internal-token")
+	}
+	if !strings.Contains(cmdStr, "-checkend") || !strings.Contains(cmdStr, "openssl verify") {
+		return fmt.Errorf("initContainer tls-sync must verify leaf expiry and CA chain before serving")
 	}
 
 	if err := validateGitCASyncRBAC(caRole, caRoleBinding); err != nil {
@@ -834,6 +844,47 @@ func validateGitCASyncRBAC(roleDoc, bindingDoc map[string]any) error {
 	}
 	if !bound {
 		return fmt.Errorf("RoleBinding flux-system/ark-git-ca-sync must bind ServiceAccount ark-system/ark-control-plane")
+	}
+	return nil
+}
+
+func validateFluxKustomizationReaderRBAC(roleDoc, bindingDoc map[string]any) error {
+	if roleDoc == nil {
+		return fmt.Errorf("missing Role flux-system/ark-flux-kustomization-reader")
+	}
+	var hasKustomizationRule bool
+	for _, raw := range nestedSlice(roleDoc, "rules") {
+		rule, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		groups := stringSetFromSlice(sliceFromMap(rule, "apiGroups"))
+		resources := stringSetFromSlice(sliceFromMap(rule, "resources"))
+		verbs := stringSetFromSlice(sliceFromMap(rule, "verbs"))
+		if groups["kustomize.toolkit.fluxcd.io"] && resources["kustomizations"] && verbs["get"] && verbs["list"] && verbs["watch"] {
+			hasKustomizationRule = true
+		}
+	}
+	if !hasKustomizationRule {
+		return fmt.Errorf("Role flux-system/ark-flux-kustomization-reader must grant get/list/watch on kustomize.toolkit.fluxcd.io kustomizations")
+	}
+	if bindingDoc == nil {
+		return fmt.Errorf("missing RoleBinding flux-system/ark-flux-kustomization-reader")
+	}
+	if nestedString(bindingDoc, "roleRef", "kind") != "Role" || nestedString(bindingDoc, "roleRef", "name") != "ark-flux-kustomization-reader" {
+		return fmt.Errorf("RoleBinding flux-system/ark-flux-kustomization-reader must reference Role/ark-flux-kustomization-reader")
+	}
+	bound := false
+	for _, raw := range nestedSlice(bindingDoc, "subjects") {
+		if sub, ok := raw.(map[string]any); ok {
+			if sub["kind"] == "ServiceAccount" && sub["name"] == "ark-control-plane" && sub["namespace"] == "ark-system" {
+				bound = true
+				break
+			}
+		}
+	}
+	if !bound {
+		return fmt.Errorf("RoleBinding flux-system/ark-flux-kustomization-reader must bind ServiceAccount ark-system/ark-control-plane")
 	}
 	return nil
 }

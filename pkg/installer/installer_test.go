@@ -522,6 +522,13 @@ func TestClusterSecretsCAAndInlineManifests(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse CA cert: %v", err)
 	}
+	caKeyBlock, _ := pem.Decode([]byte(secrets.ClusterCAKeyPEM))
+	if caKeyBlock == nil {
+		t.Fatal("failed to decode ClusterCAKeyPEM")
+	}
+	if _, err := x509.ParseECPrivateKey(caKeyBlock.Bytes); err != nil {
+		t.Fatalf("parse CA private key: %v", err)
+	}
 	leafBlock, _ := pem.Decode([]byte(secrets.ControlPlaneCertPEM))
 	if leafBlock == nil {
 		t.Fatal("failed to decode ControlPlaneCertPEM")
@@ -581,11 +588,19 @@ func TestClusterSecretsCAAndInlineManifests(t *testing.T) {
 				if caStr, _ := sd["ca.crt"].(string); strings.Contains(caStr, "BEGIN CERTIFICATE") {
 					foundGitCA = true
 				}
+				if _, hasCAKey := sd["ca.key"]; hasCAKey {
+					t.Fatal("flux-system/ark-git-internal-token must not contain ca.key")
+				}
+				if _, hasTLSKey := sd["tls.key"]; hasTLSKey {
+					t.Fatal("flux-system/ark-git-internal-token must not contain tls.key")
+				}
 			}
 			if sec["kind"] == "Secret" && meta["name"] == "ark-control-plane-tls" && meta["namespace"] == "ark-system" {
 				if crt, _ := sd["tls.crt"].(string); strings.Contains(crt, "BEGIN CERTIFICATE") {
 					if key, _ := sd["tls.key"].(string); strings.Contains(key, "BEGIN EC PRIVATE KEY") {
-						foundTLSSecret = true
+						if caKeyStr, _ := sd["ca.key"].(string); strings.Contains(caKeyStr, "BEGIN EC PRIVATE KEY") {
+							foundTLSSecret = true
+						}
 					}
 				}
 			}
