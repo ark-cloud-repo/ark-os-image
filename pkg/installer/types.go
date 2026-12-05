@@ -34,10 +34,14 @@ type InstallerConfig struct {
 }
 
 type ClusterSecrets struct {
-	GitAuthToken      string
-	WebhookToken      string
-	JWTSecret         string
-	AdminPasswordHash string
+	GitAuthToken        string
+	WebhookToken        string
+	JWTSecret           string
+	AdminPasswordHash   string
+	ClusterCAPEM        string
+	ClusterCAKeyPEM     string
+	ControlPlaneCertPEM string
+	ControlPlaneKeyPEM  string
 }
 
 type InstallSummary struct {
@@ -128,11 +132,19 @@ func ValidateConfig(cfg InstallerConfig) error {
 	}
 
 	if cfg.NetworkMode == "static" {
-		if _, _, err := net.ParseCIDR(strings.TrimSpace(cfg.IPCIDR)); err != nil {
+		ip, _, err := net.ParseCIDR(strings.TrimSpace(cfg.IPCIDR))
+		if err != nil {
 			return fmt.Errorf("invalid static ip-cidr %q: %w", cfg.IPCIDR, err)
 		}
-		if net.ParseIP(strings.TrimSpace(cfg.Gateway)) == nil {
+		if err := validateNonReservedIP("static ip", ip); err != nil {
+			return err
+		}
+		gw := net.ParseIP(strings.TrimSpace(cfg.Gateway))
+		if gw == nil {
 			return fmt.Errorf("invalid static gateway %q", cfg.Gateway)
+		}
+		if err := validateNonReservedIP("static gateway", gw); err != nil {
+			return err
 		}
 	}
 
@@ -157,5 +169,26 @@ func ValidateConfig(cfg InstallerConfig) error {
 		return errors.New("target disk is required when dry-run-dir is not set")
 	}
 
+	return nil
+}
+
+func validateNonReservedIP(field string, ip net.IP) error {
+	if ip == nil {
+		return fmt.Errorf("%s cannot be nil", field)
+	}
+	reserved := []struct {
+		cidr string
+		role string
+	}{
+		{"100.64.0.0/16", "Kube-OVN join network"},
+		{"10.244.0.0/16", "pod overlay CIDR"},
+		{"10.96.0.0/12", "Kubernetes service CIDR"},
+	}
+	for _, r := range reserved {
+		_, netCIDR, _ := net.ParseCIDR(r.cidr)
+		if netCIDR != nil && netCIDR.Contains(ip) {
+			return fmt.Errorf("%s %s overlaps reserved %s %s", field, ip.String(), r.role, r.cidr)
+		}
+	}
 	return nil
 }

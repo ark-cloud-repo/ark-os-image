@@ -164,5 +164,49 @@ func FetchJoinMachineConfig(ctx context.Context, cfg InstallerConfig) ([]byte, e
 		return nil, errors.New("join response machine_config_yaml parsed to empty document")
 	}
 
-	return []byte(parsed.MachineConfigYAML), nil
+	ensureJoinKubeletValidSubnets(doc, cfg)
+	out, err := yaml.Marshal(doc)
+	if err != nil {
+		return nil, fmt.Errorf("marshal join machine_config_yaml: %w", err)
+	}
+	return out, nil
+}
+
+func ensureJoinKubeletValidSubnets(doc map[string]any, cfg InstallerConfig) {
+	machine := ensureMap(doc, "machine")
+	kubelet := ensureMap(machine, "kubelet")
+	nodeIP := ensureMap(kubelet, "nodeIP")
+
+	var preserved []string
+	seen := make(map[string]bool)
+	appendUnique := func(raw string) {
+		val := strings.TrimSpace(raw)
+		if val == "" || seen[val] {
+			return
+		}
+		seen[val] = true
+		preserved = append(preserved, val)
+	}
+
+	switch existing := nodeIP["validSubnets"].(type) {
+	case []any:
+		for _, item := range existing {
+			if s, ok := item.(string); ok {
+				appendUnique(s)
+			}
+		}
+	case []string:
+		for _, s := range existing {
+			appendUnique(s)
+		}
+	}
+
+	if len(preserved) == 0 {
+		nodeIP["validSubnets"] = buildKubeletValidSubnets(cfg)
+		return
+	}
+
+	appendUnique("!100.64.0.0/16")
+	appendUnique("!10.244.0.0/16")
+	nodeIP["validSubnets"] = preserved
 }

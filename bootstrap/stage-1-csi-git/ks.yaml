@@ -11,7 +11,7 @@ spec:
   interval: 24h
   retryInterval: 1m
   timeout: 15m
-  wait: true
+  wait: false
   prune: true
   path: ./bootstrap/stage-1-csi-git
   sourceRef:

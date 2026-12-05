@@ -1,6 +1,8 @@
 name: Verify & Release Talos OS Image
 
 on:
+  pull_request:
+    branches: [main, "fix/**"]
   push:
     branches: [main]
     tags: ["v*"]
