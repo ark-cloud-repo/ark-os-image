@@ -1,0 +1,778 @@
+[
+  {
+    "capturedAt": "2026-12-05T13:30:00Z",
+    "expectedGitRevision": "main@sha1:1f2e3d4c5b6a798807162534435261708998a7b6",
+    "kustomizations": [
+      {
+        "metadata": {
+          "name": "ark-stage-0-cni",
+          "namespace": "flux-system",
+          "generation": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "reason": "ReconciliationSucceeded",
+              "observedGeneration": 1
+            }
+          ]
+        }
+      }
+    ],
+    "gitRepositories": [],
+    "deployments": [
+      {
+        "metadata": {
+          "name": "local-path-provisioner",
+          "namespace": "local-path-storage",
+          "generation": 1
+        },
+        "spec": {
+          "replicas": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "replicas": 1,
+          "readyReplicas": 0
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-control-plane",
+          "namespace": "ark-system",
+          "generation": 1
+        },
+        "spec": {
+          "replicas": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "replicas": 1,
+          "readyReplicas": 0
+        }
+      }
+    ],
+    "pvcs": [
+      {
+        "metadata": {
+          "name": "ark-state-git",
+          "namespace": "ark-system"
+        },
+        "status": {
+          "phase": "Pending"
+        }
+      }
+    ],
+    "secrets": [
+      {
+        "metadata": {
+          "name": "ark-git-internal-token",
+          "namespace": "flux-system"
+        },
+        "data": {
+          "ca.crt": "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJkVENDQVJ5Z0F3SUJBZ0lVTXJRQ216cW16d0ZmZnd1M1pwZU1LOXJIOUtnd0NnWUlLb1pJemowRUF3SXcKR1RFWE1CVUdBMVVFQXd3T1lYSnJMV05zZFhOMFpYSXRZMkV3SGhjTk1qWXhNakExTVRNek1EVXdXaGNOTXpZeApNakF5TVRNek1EVXdXakFaTVJjd0ZRWURWUVFEREE1aGNtc3RZMngxYzNSbGNpMWpZVEJaTUJNR0J5cUdTTTQ5CkFnRUdDQ3FHU000OUF3RUhBMElBQkEwTkkyN3p6d0o0OXVQUDNRZ2NrTGRBUWc3UlMyTW1Kb1JxUDFvNW1sNWYKbjNPeFJRVVl6ZllQOGNWRkJmZFlvY2swdGphdHVuV3pUYUpVbFNmc0kxQ2pRakJBTUE4R0ExVWRFd0VCL3dRRgpNQU1CQWY4d0RnWURWUjBQQVFIL0JBUURBZ0VHTUIwR0ExVWREZ1FXQkJSQm5ncVlyVUNCMTVyZFM3QXNDNytOCkRZbXhrakFLQmdncWhrak9QUVFEQWdOSEFEQkVBaUF5b3VuN0RLbmFiYkxLZVR0SzI2eXA2TlMybnBXd1V0RWUKdVpwYlVicnc2UUlnVmp3S0xCZ3FnTTBnUDFwNmk5eFVtU3hONWlwcE5qSDJLd2RJWXRVMDVBZz0KLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo="
+        }
+      }
+    ]
+  },
+  {
+    "capturedAt": "2026-12-05T13:30:05Z",
+    "expectedGitRevision": "main@sha1:1f2e3d4c5b6a798807162534435261708998a7b6",
+    "kustomizations": [
+      {
+        "metadata": {
+          "name": "ark-stage-0-cni",
+          "namespace": "flux-system",
+          "generation": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "reason": "ReconciliationSucceeded",
+              "observedGeneration": 1
+            }
+          ]
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-stage-1-csi-git",
+          "namespace": "flux-system",
+          "generation": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "reason": "ReconciliationSucceeded",
+              "observedGeneration": 1
+            }
+          ]
+        }
+      }
+    ],
+    "gitRepositories": [],
+    "deployments": [
+      {
+        "metadata": {
+          "name": "local-path-provisioner",
+          "namespace": "local-path-storage",
+          "generation": 1
+        },
+        "spec": {
+          "replicas": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "replicas": 1,
+          "readyReplicas": 1
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-control-plane",
+          "namespace": "ark-system",
+          "generation": 1
+        },
+        "spec": {
+          "replicas": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "replicas": 1,
+          "readyReplicas": 0
+        }
+      }
+    ],
+    "pvcs": [
+      {
+        "metadata": {
+          "name": "ark-state-git",
+          "namespace": "ark-system"
+        },
+        "status": {
+          "phase": "Pending"
+        }
+      }
+    ],
+    "secrets": [
+      {
+        "metadata": {
+          "name": "ark-git-internal-token",
+          "namespace": "flux-system"
+        },
+        "data": {
+          "ca.crt": "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJkVENDQVJ5Z0F3SUJBZ0lVTXJRQ216cW16d0ZmZnd1M1pwZU1LOXJIOUtnd0NnWUlLb1pJemowRUF3SXcKR1RFWE1CVUdBMVVFQXd3T1lYSnJMV05zZFhOMFpYSXRZMkV3SGhjTk1qWXhNakExTVRNek1EVXdXaGNOTXpZeApNakF5TVRNek1EVXdXakFaTVJjd0ZRWURWUVFEREE1aGNtc3RZMngxYzNSbGNpMWpZVEJaTUJNR0J5cUdTTTQ5CkFnRUdDQ3FHU000OUF3RUhBMElBQkEwTkkyN3p6d0o0OXVQUDNRZ2NrTGRBUWc3UlMyTW1Kb1JxUDFvNW1sNWYKbjNPeFJRVVl6ZllQOGNWRkJmZFlvY2swdGphdHVuV3pUYUpVbFNmc0kxQ2pRakJBTUE4R0ExVWRFd0VCL3dRRgpNQU1CQWY4d0RnWURWUjBQQVFIL0JBUURBZ0VHTUIwR0ExVWREZ1FXQkJSQm5ncVlyVUNCMTVyZFM3QXNDNytOCkRZbXhrakFLQmdncWhrak9QUVFEQWdOSEFEQkVBaUF5b3VuN0RLbmFiYkxLZVR0SzI2eXA2TlMybnBXd1V0RWUKdVpwYlVicnc2UUlnVmp3S0xCZ3FnTTBnUDFwNmk5eFVtU3hONWlwcE5qSDJLd2RJWXRVMDVBZz0KLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo="
+        }
+      }
+    ]
+  },
+  {
+    "capturedAt": "2026-12-05T13:30:10Z",
+    "expectedGitRevision": "main@sha1:1f2e3d4c5b6a798807162534435261708998a7b6",
+    "kustomizations": [
+      {
+        "metadata": {
+          "name": "ark-stage-0-cni",
+          "namespace": "flux-system",
+          "generation": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "reason": "ReconciliationSucceeded",
+              "observedGeneration": 1
+            }
+          ]
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-stage-1-csi-git",
+          "namespace": "flux-system",
+          "generation": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "reason": "ReconciliationSucceeded",
+              "observedGeneration": 1
+            }
+          ]
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-stage-2-kubevirt",
+          "namespace": "flux-system",
+          "generation": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "reason": "ReconciliationSucceeded",
+              "observedGeneration": 1
+            }
+          ]
+        }
+      }
+    ],
+    "gitRepositories": [],
+    "deployments": [
+      {
+        "metadata": {
+          "name": "local-path-provisioner",
+          "namespace": "local-path-storage",
+          "generation": 1
+        },
+        "spec": {
+          "replicas": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "replicas": 1,
+          "readyReplicas": 1
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-control-plane",
+          "namespace": "ark-system",
+          "generation": 1
+        },
+        "spec": {
+          "replicas": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "replicas": 1,
+          "readyReplicas": 0
+        }
+      }
+    ],
+    "pvcs": [
+      {
+        "metadata": {
+          "name": "ark-state-git",
+          "namespace": "ark-system"
+        },
+        "status": {
+          "phase": "Pending"
+        }
+      }
+    ],
+    "secrets": [
+      {
+        "metadata": {
+          "name": "ark-git-internal-token",
+          "namespace": "flux-system"
+        },
+        "data": {
+          "ca.crt": "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJkVENDQVJ5Z0F3SUJBZ0lVTXJRQ216cW16d0ZmZnd1M1pwZU1LOXJIOUtnd0NnWUlLb1pJemowRUF3SXcKR1RFWE1CVUdBMVVFQXd3T1lYSnJMV05zZFhOMFpYSXRZMkV3SGhjTk1qWXhNakExTVRNek1EVXdXaGNOTXpZeApNakF5TVRNek1EVXdXakFaTVJjd0ZRWURWUVFEREE1aGNtc3RZMngxYzNSbGNpMWpZVEJaTUJNR0J5cUdTTTQ5CkFnRUdDQ3FHU000OUF3RUhBMElBQkEwTkkyN3p6d0o0OXVQUDNRZ2NrTGRBUWc3UlMyTW1Kb1JxUDFvNW1sNWYKbjNPeFJRVVl6ZllQOGNWRkJmZFlvY2swdGphdHVuV3pUYUpVbFNmc0kxQ2pRakJBTUE4R0ExVWRFd0VCL3dRRgpNQU1CQWY4d0RnWURWUjBQQVFIL0JBUURBZ0VHTUIwR0ExVWREZ1FXQkJSQm5ncVlyVUNCMTVyZFM3QXNDNytOCkRZbXhrakFLQmdncWhrak9QUVFEQWdOSEFEQkVBaUF5b3VuN0RLbmFiYkxLZVR0SzI2eXA2TlMybnBXd1V0RWUKdVpwYlVicnc2UUlnVmp3S0xCZ3FnTTBnUDFwNmk5eFVtU3hONWlwcE5qSDJLd2RJWXRVMDVBZz0KLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo="
+        }
+      }
+    ]
+  },
+  {
+    "capturedAt": "2026-12-05T13:30:15Z",
+    "expectedGitRevision": "main@sha1:1f2e3d4c5b6a798807162534435261708998a7b6",
+    "kustomizations": [
+      {
+        "metadata": {
+          "name": "ark-stage-0-cni",
+          "namespace": "flux-system",
+          "generation": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "reason": "ReconciliationSucceeded",
+              "observedGeneration": 1
+            }
+          ]
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-stage-1-csi-git",
+          "namespace": "flux-system",
+          "generation": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "reason": "ReconciliationSucceeded",
+              "observedGeneration": 1
+            }
+          ]
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-stage-2-kubevirt",
+          "namespace": "flux-system",
+          "generation": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "reason": "ReconciliationSucceeded",
+              "observedGeneration": 1
+            }
+          ]
+        }
+      }
+    ],
+    "gitRepositories": [],
+    "deployments": [
+      {
+        "metadata": {
+          "name": "local-path-provisioner",
+          "namespace": "local-path-storage",
+          "generation": 1
+        },
+        "spec": {
+          "replicas": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "replicas": 1,
+          "readyReplicas": 1
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-control-plane",
+          "namespace": "ark-system",
+          "generation": 1
+        },
+        "spec": {
+          "replicas": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "replicas": 1,
+          "readyReplicas": 0
+        }
+      }
+    ],
+    "pvcs": [
+      {
+        "metadata": {
+          "name": "ark-state-git",
+          "namespace": "ark-system"
+        },
+        "status": {
+          "phase": "Bound"
+        }
+      }
+    ],
+    "secrets": [
+      {
+        "metadata": {
+          "name": "ark-git-internal-token",
+          "namespace": "flux-system"
+        },
+        "data": {
+          "ca.crt": "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJkVENDQVJ5Z0F3SUJBZ0lVTXJRQ216cW16d0ZmZnd1M1pwZU1LOXJIOUtnd0NnWUlLb1pJemowRUF3SXcKR1RFWE1CVUdBMVVFQXd3T1lYSnJMV05zZFhOMFpYSXRZMkV3SGhjTk1qWXhNakExTVRNek1EVXdXaGNOTXpZeApNakF5TVRNek1EVXdXakFaTVJjd0ZRWURWUVFEREE1aGNtc3RZMngxYzNSbGNpMWpZVEJaTUJNR0J5cUdTTTQ5CkFnRUdDQ3FHU000OUF3RUhBMElBQkEwTkkyN3p6d0o0OXVQUDNRZ2NrTGRBUWc3UlMyTW1Kb1JxUDFvNW1sNWYKbjNPeFJRVVl6ZllQOGNWRkJmZFlvY2swdGphdHVuV3pUYUpVbFNmc0kxQ2pRakJBTUE4R0ExVWRFd0VCL3dRRgpNQU1CQWY4d0RnWURWUjBQQVFIL0JBUURBZ0VHTUIwR0ExVWREZ1FXQkJSQm5ncVlyVUNCMTVyZFM3QXNDNytOCkRZbXhrakFLQmdncWhrak9QUVFEQWdOSEFEQkVBaUF5b3VuN0RLbmFiYkxLZVR0SzI2eXA2TlMybnBXd1V0RWUKdVpwYlVicnc2UUlnVmp3S0xCZ3FnTTBnUDFwNmk5eFVtU3hONWlwcE5qSDJLd2RJWXRVMDVBZz0KLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo="
+        }
+      }
+    ]
+  },
+  {
+    "capturedAt": "2026-12-05T13:30:20Z",
+    "expectedGitRevision": "main@sha1:1f2e3d4c5b6a798807162534435261708998a7b6",
+    "kustomizations": [
+      {
+        "metadata": {
+          "name": "ark-stage-0-cni",
+          "namespace": "flux-system",
+          "generation": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "reason": "ReconciliationSucceeded",
+              "observedGeneration": 1
+            }
+          ]
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-stage-1-csi-git",
+          "namespace": "flux-system",
+          "generation": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "reason": "ReconciliationSucceeded",
+              "observedGeneration": 1
+            }
+          ]
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-stage-2-kubevirt",
+          "namespace": "flux-system",
+          "generation": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "reason": "ReconciliationSucceeded",
+              "observedGeneration": 1
+            }
+          ]
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-stage-3-ark-core",
+          "namespace": "flux-system",
+          "generation": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "reason": "ReconciliationSucceeded",
+              "observedGeneration": 1
+            }
+          ]
+        }
+      }
+    ],
+    "gitRepositories": [
+      {
+        "metadata": {
+          "name": "ark-state-git",
+          "namespace": "flux-system",
+          "generation": 1
+        },
+        "spec": {
+          "url": "https://ark-control-plane.ark-system.svc.cluster.local:8443/internal/git/state.git",
+          "secretRef": {
+            "name": "ark-git-internal-token"
+          }
+        },
+        "status": {
+          "observedGeneration": 1,
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "reason": "Succeeded",
+              "observedGeneration": 1
+            }
+          ],
+          "artifact": {
+            "revision": "main@sha1:1f2e3d4c5b6a798807162534435261708998a7b6",
+            "digest": "sha256:0f8e7d6c5b4a392817161514131211100f0e0d0c0b0a09080706050403020100"
+          }
+        }
+      }
+    ],
+    "deployments": [
+      {
+        "metadata": {
+          "name": "local-path-provisioner",
+          "namespace": "local-path-storage",
+          "generation": 1
+        },
+        "spec": {
+          "replicas": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "replicas": 1,
+          "readyReplicas": 1
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-control-plane",
+          "namespace": "ark-system",
+          "generation": 1
+        },
+        "spec": {
+          "replicas": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "replicas": 1,
+          "readyReplicas": 1
+        }
+      }
+    ],
+    "pvcs": [
+      {
+        "metadata": {
+          "name": "ark-state-git",
+          "namespace": "ark-system"
+        },
+        "status": {
+          "phase": "Bound"
+        }
+      }
+    ],
+    "secrets": [
+      {
+        "metadata": {
+          "name": "ark-git-internal-token",
+          "namespace": "flux-system"
+        },
+        "data": {
+          "ca.crt": "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJkVENDQVJ5Z0F3SUJBZ0lVTXJRQ216cW16d0ZmZnd1M1pwZU1LOXJIOUtnd0NnWUlLb1pJemowRUF3SXcKR1RFWE1CVUdBMVVFQXd3T1lYSnJMV05zZFhOMFpYSXRZMkV3SGhjTk1qWXhNakExTVRNek1EVXdXaGNOTXpZeApNakF5TVRNek1EVXdXakFaTVJjd0ZRWURWUVFEREE1aGNtc3RZMngxYzNSbGNpMWpZVEJaTUJNR0J5cUdTTTQ5CkFnRUdDQ3FHU000OUF3RUhBMElBQkEwTkkyN3p6d0o0OXVQUDNRZ2NrTGRBUWc3UlMyTW1Kb1JxUDFvNW1sNWYKbjNPeFJRVVl6ZllQOGNWRkJmZFlvY2swdGphdHVuV3pUYUpVbFNmc0kxQ2pRakJBTUE4R0ExVWRFd0VCL3dRRgpNQU1CQWY4d0RnWURWUjBQQVFIL0JBUURBZ0VHTUIwR0ExVWREZ1FXQkJSQm5ncVlyVUNCMTVyZFM3QXNDNytOCkRZbXhrakFLQmdncWhrak9QUVFEQWdOSEFEQkVBaUF5b3VuN0RLbmFiYkxLZVR0SzI2eXA2TlMybnBXd1V0RWUKdVpwYlVicnc2UUlnVmp3S0xCZ3FnTTBnUDFwNmk5eFVtU3hONWlwcE5qSDJLd2RJWXRVMDVBZz0KLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo="
+        }
+      }
+    ],
+    "tlsProbe": {
+      "endpoint": "192.168.200.72:30443",
+      "serverName": "ark-control-plane.ark-system.svc.cluster.local",
+      "presentedLeafCrt": "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUNMRENDQWRLZ0F3SUJBZ0lVUjNhWHVMQy9jVFA0eVl2RCtHMEVVcnhRZlRzd0NnWUlLb1pJemowRUF3SXcKR1RFWE1CVUdBMVVFQXd3T1lYSnJMV05zZFhOMFpYSXRZMkV3SGhjTk1qWXhNakExTVRNek1EVXdXaGNOTWprdwpNekE1TVRNek1EVXdXakFjTVJvd0dBWURWUVFEREJGaGNtc3RZMjl1ZEhKdmJDMXdiR0Z1WlRCWk1CTUdCeXFHClNNNDlBZ0VHQ0NxR1NNNDlBd0VIQTBJQUJBaE40aXFFczdnTEpyQlYyWGk3YU9ic2hScUtiMFU1Z3d0OFMrTGEKazJpTWFwbDdCY0RoeEczQmFFUHlMRWgyM1RNTjFkbjRIY0hoMWxBZm0rK29TY2lqZ2ZRd2dmRXdDUVlEVlIwVApCQUl3QURBT0JnTlZIUThCQWY4RUJBTUNCYUF3RXdZRFZSMGxCQXd3Q2dZSUt3WUJCUVVIQXdFd2Z3WURWUjBSCkJIZ3dkb0lKYkc5allXeG9iM04wZ2hGaGNtc3RZMjl1ZEhKdmJDMXdiR0Z1WllJZ1lYSnJMV052Ym5SeWIyd3QKY0d4aGJtVXVZWEpyTFhONWMzUmxiUzV6ZG1PQ0xtRnlheTFqYjI1MGNtOXNMWEJzWVc1bExtRnlheTF6ZVhOMApaVzB1YzNaakxtTnNkWE4wWlhJdWJHOWpZV3lIQkg4QUFBRXdIUVlEVlIwT0JCWUVGREsvd0kvVU1Ga3FBUGg3CjVqYlpGdm0ydE4yUU1COEdBMVVkSXdRWU1CYUFGRUdlQ3BpdFFJSFhtdDFMc0N3THY0ME5pYkdTTUFvR0NDcUcKU000OUJBTUNBMGdBTUVVQ0lRQzhIRUJwblFEcUtIcVEzY1lPUkphNzFGZFIxaUpaWHRFL1BJTXJrUXRMVmdJZwpZc1AwemtUWWozc0RNQmlwSkFUZzJnMCtDRllhRDUwbHFqVFZkUjkyMlQ4PQotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg=="
+    }
+  },
+  {
+    "capturedAt": "2026-12-05T13:30:25Z",
+    "expectedGitRevision": "main@sha1:1f2e3d4c5b6a798807162534435261708998a7b6",
+    "kustomizations": [
+      {
+        "metadata": {
+          "name": "ark-stage-0-cni",
+          "namespace": "flux-system",
+          "generation": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "reason": "ReconciliationSucceeded",
+              "observedGeneration": 1
+            }
+          ]
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-stage-1-csi-git",
+          "namespace": "flux-system",
+          "generation": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "reason": "ReconciliationSucceeded",
+              "observedGeneration": 1
+            }
+          ]
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-stage-2-kubevirt",
+          "namespace": "flux-system",
+          "generation": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "reason": "ReconciliationSucceeded",
+              "observedGeneration": 1
+            }
+          ]
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-stage-3-ark-core",
+          "namespace": "flux-system",
+          "generation": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "reason": "ReconciliationSucceeded",
+              "observedGeneration": 1
+            }
+          ]
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-tenants",
+          "namespace": "flux-system",
+          "generation": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "reason": "ReconciliationSucceeded",
+              "observedGeneration": 1
+            }
+          ]
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-static-infra",
+          "namespace": "flux-system",
+          "generation": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "reason": "ReconciliationSucceeded",
+              "observedGeneration": 1
+            }
+          ]
+        }
+      }
+    ],
+    "gitRepositories": [
+      {
+        "metadata": {
+          "name": "ark-state-git",
+          "namespace": "flux-system",
+          "generation": 1
+        },
+        "spec": {
+          "url": "https://ark-control-plane.ark-system.svc.cluster.local:8443/internal/git/state.git",
+          "secretRef": {
+            "name": "ark-git-internal-token"
+          }
+        },
+        "status": {
+          "observedGeneration": 1,
+          "conditions": [
+            {
+              "type": "Ready",
+              "status": "True",
+              "reason": "Succeeded",
+              "observedGeneration": 1
+            }
+          ],
+          "artifact": {
+            "revision": "main@sha1:1f2e3d4c5b6a798807162534435261708998a7b6",
+            "digest": "sha256:0f8e7d6c5b4a392817161514131211100f0e0d0c0b0a09080706050403020100"
+          }
+        }
+      }
+    ],
+    "deployments": [
+      {
+        "metadata": {
+          "name": "local-path-provisioner",
+          "namespace": "local-path-storage",
+          "generation": 1
+        },
+        "spec": {
+          "replicas": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "replicas": 1,
+          "readyReplicas": 1
+        }
+      },
+      {
+        "metadata": {
+          "name": "ark-control-plane",
+          "namespace": "ark-system",
+          "generation": 1
+        },
+        "spec": {
+          "replicas": 1
+        },
+        "status": {
+          "observedGeneration": 1,
+          "replicas": 1,
+          "readyReplicas": 1
+        }
+      }
+    ],
+    "pvcs": [
+      {
+        "metadata": {
+          "name": "ark-state-git",
+          "namespace": "ark-system"
+        },
+        "status": {
+          "phase": "Bound"
+        }
+      }
+    ],
+    "secrets": [
+      {
+        "metadata": {
+          "name": "ark-git-internal-token",
+          "namespace": "flux-system"
+        },
+        "data": {
+          "ca.crt": "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJkVENDQVJ5Z0F3SUJBZ0lVTXJRQ216cW16d0ZmZnd1M1pwZU1LOXJIOUtnd0NnWUlLb1pJemowRUF3SXcKR1RFWE1CVUdBMVVFQXd3T1lYSnJMV05zZFhOMFpYSXRZMkV3SGhjTk1qWXhNakExTVRNek1EVXdXaGNOTXpZeApNakF5TVRNek1EVXdXakFaTVJjd0ZRWURWUVFEREE1aGNtc3RZMngxYzNSbGNpMWpZVEJaTUJNR0J5cUdTTTQ5CkFnRUdDQ3FHU000OUF3RUhBMElBQkEwTkkyN3p6d0o0OXVQUDNRZ2NrTGRBUWc3UlMyTW1Kb1JxUDFvNW1sNWYKbjNPeFJRVVl6ZllQOGNWRkJmZFlvY2swdGphdHVuV3pUYUpVbFNmc0kxQ2pRakJBTUE4R0ExVWRFd0VCL3dRRgpNQU1CQWY4d0RnWURWUjBQQVFIL0JBUURBZ0VHTUIwR0ExVWREZ1FXQkJSQm5ncVlyVUNCMTVyZFM3QXNDNytOCkRZbXhrakFLQmdncWhrak9QUVFEQWdOSEFEQkVBaUF5b3VuN0RLbmFiYkxLZVR0SzI2eXA2TlMybnBXd1V0RWUKdVpwYlVicnc2UUlnVmp3S0xCZ3FnTTBnUDFwNmk5eFVtU3hONWlwcE5qSDJLd2RJWXRVMDVBZz0KLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo="
+        }
+      }
+    ],
+    "tlsProbe": {
+      "endpoint": "192.168.200.72:30443",
+      "serverName": "ark-control-plane.ark-system.svc.cluster.local",
+      "presentedLeafCrt": "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUNMRENDQWRLZ0F3SUJBZ0lVUjNhWHVMQy9jVFA0eVl2RCtHMEVVcnhRZlRzd0NnWUlLb1pJemowRUF3SXcKR1RFWE1CVUdBMVVFQXd3T1lYSnJMV05zZFhOMFpYSXRZMkV3SGhjTk1qWXhNakExTVRNek1EVXdXaGNOTWprdwpNekE1TVRNek1EVXdXakFjTVJvd0dBWURWUVFEREJGaGNtc3RZMjl1ZEhKdmJDMXdiR0Z1WlRCWk1CTUdCeXFHClNNNDlBZ0VHQ0NxR1NNNDlBd0VIQTBJQUJBaE40aXFFczdnTEpyQlYyWGk3YU9ic2hScUtiMFU1Z3d0OFMrTGEKazJpTWFwbDdCY0RoeEczQmFFUHlMRWgyM1RNTjFkbjRIY0hoMWxBZm0rK29TY2lqZ2ZRd2dmRXdDUVlEVlIwVApCQUl3QURBT0JnTlZIUThCQWY4RUJBTUNCYUF3RXdZRFZSMGxCQXd3Q2dZSUt3WUJCUVVIQXdFd2Z3WURWUjBSCkJIZ3dkb0lKYkc5allXeG9iM04wZ2hGaGNtc3RZMjl1ZEhKdmJDMXdiR0Z1WllJZ1lYSnJMV052Ym5SeWIyd3QKY0d4aGJtVXVZWEpyTFhONWMzUmxiUzV6ZG1PQ0xtRnlheTFqYjI1MGNtOXNMWEJzWVc1bExtRnlheTF6ZVhOMApaVzB1YzNaakxtTnNkWE4wWlhJdWJHOWpZV3lIQkg4QUFBRXdIUVlEVlIwT0JCWUVGREsvd0kvVU1Ga3FBUGg3CjVqYlpGdm0ydE4yUU1COEdBMVVkSXdRWU1CYUFGRUdlQ3BpdFFJSFhtdDFMc0N3THY0ME5pYkdTTUFvR0NDcUcKU000OUJBTUNBMGdBTUVVQ0lRQzhIRUJwblFEcUtIcVEzY1lPUkphNzFGZFIxaUpaWHRFL1BJTXJrUXRMVmdJZwpZc1AwemtUWWozc0RNQmlwSkFUZzJnMCtDRllhRDUwbHFqVFZkUjkyMlQ4PQotLS0tLUVORCBDRVJUSUZJQ0FURS0tLS0tCg=="
+    }
+  }
+]
