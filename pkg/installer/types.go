@@ -39,6 +39,7 @@ type ClusterSecrets struct {
 	JWTSecret           string
 	AdminPasswordHash   string
 	ClusterCAPEM        string
+	ClusterCAKeyPEM     string
 	ControlPlaneCertPEM string
 	ControlPlaneKeyPEM  string
 }

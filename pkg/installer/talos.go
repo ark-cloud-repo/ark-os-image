@@ -384,6 +384,14 @@ metadata:
 	}
 	secretDocs := []any{adminSecret, fluxGitSecret, arkGitSecret, fluxWebhookSecret, arkWebhookSecret}
 	if strings.TrimSpace(secrets.ControlPlaneCertPEM) != "" && strings.TrimSpace(secrets.ControlPlaneKeyPEM) != "" {
+		tlsData := map[string]any{
+			"tls.crt": secrets.ControlPlaneCertPEM,
+			"tls.key": secrets.ControlPlaneKeyPEM,
+			"ca.crt":  secrets.ClusterCAPEM,
+		}
+		if strings.TrimSpace(secrets.ClusterCAKeyPEM) != "" {
+			tlsData["ca.key"] = secrets.ClusterCAKeyPEM
+		}
 		tlsSecret := map[string]any{
 			"apiVersion": "v1",
 			"kind":       "Secret",
@@ -391,12 +399,8 @@ metadata:
 				"name":      "ark-control-plane-tls",
 				"namespace": "ark-system",
 			},
-			"type": "Opaque",
-			"stringData": map[string]any{
-				"tls.crt": secrets.ControlPlaneCertPEM,
-				"tls.key": secrets.ControlPlaneKeyPEM,
-				"ca.crt":  secrets.ClusterCAPEM,
-			},
+			"type":       "Opaque",
+			"stringData": tlsData,
 		}
 		secretDocs = append(secretDocs, tlsSecret)
 	}
