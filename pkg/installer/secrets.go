@@ -1,21 +1,29 @@
 package installer
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"math/big"
+	"net"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const pbkdf2Iterations = 100000
 
-func GenerateClusterSecrets(adminPassword string) (ClusterSecrets, error) {
+func GenerateClusterSecrets(adminPassword string, extraIPs ...string) (ClusterSecrets, error) {
 	if adminPassword == "" {
 		return ClusterSecrets{}, errors.New("admin password cannot be empty")
 	}
@@ -36,12 +44,103 @@ func GenerateClusterSecrets(adminPassword string) (ClusterSecrets, error) {
 		return ClusterSecrets{}, err
 	}
 	hash := HashPasswordPBKDF2(adminPassword, salt, pbkdf2Iterations)
+
+	caPEM, certPEM, keyPEM, err := generateControlPlaneTLS(extraIPs)
+	if err != nil {
+		return ClusterSecrets{}, err
+	}
+
 	return ClusterSecrets{
-		GitAuthToken:      gitToken,
-		WebhookToken:      webhookToken,
-		JWTSecret:         jwtSecret,
-		AdminPasswordHash: hash,
+		GitAuthToken:        gitToken,
+		WebhookToken:        webhookToken,
+		JWTSecret:           jwtSecret,
+		AdminPasswordHash:   hash,
+		ClusterCAPEM:        caPEM,
+		ControlPlaneCertPEM: certPEM,
+		ControlPlaneKeyPEM:  keyPEM,
 	}, nil
+}
+
+func generateControlPlaneTLS(extraIPs []string) (string, string, string, error) {
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return "", "", "", fmt.Errorf("generate ca key: %w", err)
+	}
+	caSerial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 62))
+	if err != nil {
+		return "", "", "", err
+	}
+	now := time.Now().UTC()
+	caTmpl := &x509.Certificate{
+		SerialNumber: caSerial,
+		Subject: pkix.Name{
+			CommonName:   "Ark Cluster Root CA",
+			Organization: []string{"Ark Cloud OS"},
+		},
+		NotBefore:             now.Add(-5 * time.Minute),
+		NotAfter:              now.Add(10 * 365 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		MaxPathLen:            1,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		return "", "", "", fmt.Errorf("create ca cert: %w", err)
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		return "", "", "", fmt.Errorf("parse ca cert: %w", err)
+	}
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
+
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return "", "", "", fmt.Errorf("generate leaf key: %w", err)
+	}
+	leafSerial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 62))
+	if err != nil {
+		return "", "", "", err
+	}
+	ipSANs := []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")}
+	for _, raw := range extraIPs {
+		if parsed := net.ParseIP(strings.TrimSpace(raw)); parsed != nil {
+			ipSANs = append(ipSANs, parsed)
+		}
+	}
+	leafTmpl := &x509.Certificate{
+		SerialNumber: leafSerial,
+		Subject: pkix.Name{
+			CommonName:   "ark-control-plane",
+			Organization: []string{"Ark Cloud OS"},
+		},
+		NotBefore:             now.Add(-5 * time.Minute),
+		NotAfter:              now.Add(5 * 365 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		DNSNames: []string{
+			"localhost",
+			"ark-control-plane",
+			"ark-control-plane.ark-system.svc",
+			"ark-control-plane.ark-system.svc.cluster.local",
+		},
+		IPAddresses: ipSANs,
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTmpl, caCert, &leafKey.PublicKey, caKey)
+	if err != nil {
+		return "", "", "", fmt.Errorf("create leaf cert: %w", err)
+	}
+	leafPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
+	keyDER, err := x509.MarshalECPrivateKey(leafKey)
+	if err != nil {
+		return "", "", "", fmt.Errorf("marshal leaf key: %w", err)
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+
+	chainPEM := append([]byte(nil), leafPEM...)
+	chainPEM = append(chainPEM, caPEM...)
+	return string(caPEM), string(chainPEM), string(keyPEM), nil
 }
 
 func HashPasswordPBKDF2(password string, salt []byte, iterations int) string {

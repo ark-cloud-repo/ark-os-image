@@ -1,3 +1,28 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ark-git-ca-sync
+  namespace: flux-system
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["ark-git-internal-token"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ark-git-ca-sync
+  namespace: flux-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ark-git-ca-sync
+subjects:
+  - kind: ServiceAccount
+    name: ark-control-plane
+    namespace: ark-system
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -21,6 +46,77 @@ spec:
       serviceAccountName: ark-control-plane
       nodeSelector:
         node-role.cloudos.io/controller: "true"
+      initContainers:
+        - name: tls-sync
+          image: alpine/k8s:1.34.13
+          command:
+            - /bin/sh
+            - -eu
+            - -c
+            - |
+              TLS_SECRET_DIR="${ARK_TLS_SECRET_DIR:-/etc/ark/tls-secret}"
+              PVC_TLS_DIR="${ARK_PVC_TLS_DIR:-/var/lib/ark/tls}"
+              OUT_TLS_DIR="${ARK_OUT_TLS_DIR:-/etc/ark/tls}"
+              mkdir -p "$OUT_TLS_DIR" "$PVC_TLS_DIR"
+              CA_FILE=""
+              if test -s "$TLS_SECRET_DIR/tls.crt" && test -s "$TLS_SECRET_DIR/tls.key"; then
+                cp "$TLS_SECRET_DIR/tls.crt" "$OUT_TLS_DIR/tls.crt"
+                cp "$TLS_SECRET_DIR/tls.key" "$OUT_TLS_DIR/tls.key"
+                if test -s "$TLS_SECRET_DIR/ca.crt"; then
+                  cp "$TLS_SECRET_DIR/ca.crt" "$OUT_TLS_DIR/ca.crt"
+                  CA_FILE="$TLS_SECRET_DIR/ca.crt"
+                else
+                  CA_FILE="$OUT_TLS_DIR/tls.crt"
+                fi
+              elif test -s "$PVC_TLS_DIR/tls.crt" && test -s "$PVC_TLS_DIR/tls.key" && test -s "$PVC_TLS_DIR/ca.crt"; then
+                cp "$PVC_TLS_DIR/tls.crt" "$OUT_TLS_DIR/tls.crt"
+                cp "$PVC_TLS_DIR/tls.key" "$OUT_TLS_DIR/tls.key"
+                cp "$PVC_TLS_DIR/ca.crt" "$OUT_TLS_DIR/ca.crt"
+                CA_FILE="$PVC_TLS_DIR/ca.crt"
+              else
+                TMP_CA_EXT="$(mktemp)"
+                TMP_CA_CSR="$(mktemp)"
+                TMP_EXT="$(mktemp)"
+                TMP_CSR="$(mktemp)"
+                printf "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n" > "$TMP_CA_EXT"
+                printf "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost,DNS:ark-control-plane,DNS:ark-control-plane.ark-system.svc,DNS:ark-control-plane.ark-system.svc.cluster.local,IP:127.0.0.1\n" > "$TMP_EXT"
+                openssl ecparam -name prime256v1 -genkey -noout -out "$PVC_TLS_DIR/ca.key"
+                openssl req -new -key "$PVC_TLS_DIR/ca.key" -subj "/CN=ark-cluster-ca/O=ark-cloud-os" -out "$TMP_CA_CSR"
+                openssl x509 -req -in "$TMP_CA_CSR" -signkey "$PVC_TLS_DIR/ca.key" -days 3650 -sha256 -extfile "$TMP_CA_EXT" -out "$PVC_TLS_DIR/ca.crt"
+                openssl ecparam -name prime256v1 -genkey -noout -out "$PVC_TLS_DIR/tls.key"
+                openssl req -new -key "$PVC_TLS_DIR/tls.key" -subj "/CN=ark-control-plane/O=ark-cloud-os" -out "$TMP_CSR"
+                openssl x509 -req -in "$TMP_CSR" -CA "$PVC_TLS_DIR/ca.crt" -CAkey "$PVC_TLS_DIR/ca.key" -CAcreateserial -out "$PVC_TLS_DIR/leaf.crt" -days 825 -sha256 -extfile "$TMP_EXT"
+                cat "$PVC_TLS_DIR/leaf.crt" "$PVC_TLS_DIR/ca.crt" > "$PVC_TLS_DIR/tls.crt"
+                rm -f "$TMP_CA_EXT" "$TMP_CA_CSR" "$TMP_EXT" "$TMP_CSR" "$PVC_TLS_DIR/leaf.crt" "$PVC_TLS_DIR/ca.srl"
+                chmod 600 "$PVC_TLS_DIR/ca.key" "$PVC_TLS_DIR/tls.key"
+                cp "$PVC_TLS_DIR/tls.crt" "$OUT_TLS_DIR/tls.crt"
+                cp "$PVC_TLS_DIR/tls.key" "$OUT_TLS_DIR/tls.key"
+                cp "$PVC_TLS_DIR/ca.crt" "$OUT_TLS_DIR/ca.crt"
+                CA_FILE="$PVC_TLS_DIR/ca.crt"
+              fi
+              chmod 600 "$OUT_TLS_DIR/tls.key"
+              if test -s "$CA_FILE" && kubectl -n flux-system get secret ark-git-internal-token >/dev/null 2>&1; then
+                CA_B64="$(base64 < "$CA_FILE" | tr -d '\r\n')"
+                CUR_B64="$(kubectl -n flux-system get secret ark-git-internal-token -o jsonpath='{.data.ca\.crt}' 2>/dev/null || true)"
+                if [ "$CUR_B64" != "$CA_B64" ]; then
+                  kubectl -n flux-system patch secret ark-git-internal-token --type=merge -p "{\"data\":{\"ca.crt\":\"${CA_B64}\"}}" >/dev/null
+                fi
+              fi
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          volumeMounts:
+            - name: state-git
+              mountPath: /var/lib/ark
+            - name: control-plane-tls
+              mountPath: /etc/ark/tls-secret
+              readOnly: true
+            - name: effective-tls
+              mountPath: /etc/ark/tls
       containers:
         - name: ark-control-plane
           image: ghcr.io/ark-cloud-repo/ark-control-plane:latest
@@ -31,6 +127,8 @@ spec:
             - --namespace=ark-system
             - --lease-name=ark-gitengine-lock
             - --tls-enabled=true
+            - --tls-cert=/etc/ark/tls/tls.crt
+            - --tls-key=/etc/ark/tls/tls.key
             - --require-auth=true
             - --seed-demo=false
             - --flux-webhook-url=http://notification-controller.flux-system.svc.cluster.local./hook/ark-tenant-webhook
@@ -89,10 +187,19 @@ spec:
           volumeMounts:
             - name: state-git
               mountPath: /var/lib/ark
+            - name: effective-tls
+              mountPath: /etc/ark/tls
+              readOnly: true
       volumes:
         - name: state-git
           persistentVolumeClaim:
             claimName: ark-state-git
+        - name: control-plane-tls
+          secret:
+            secretName: ark-control-plane-tls
+            optional: true
+        - name: effective-tls
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service

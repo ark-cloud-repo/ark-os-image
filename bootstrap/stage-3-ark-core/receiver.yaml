@@ -6,7 +6,6 @@ metadata:
 spec:
   interval: 24h
   url: https://ark-control-plane.ark-system.svc.cluster.local:8443/internal/git/state.git
-  insecure: true
   ref:
     branch: main
   secretRef:

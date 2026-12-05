@@ -161,6 +161,9 @@ func patchCreateMachineConfig(doc map[string]any, cfg InstallerConfig, secrets C
 		},
 	}
 	machine["kubelet"] = map[string]any{
+		"nodeIP": map[string]any{
+			"validSubnets": buildKubeletValidSubnets(cfg),
+		},
 		"extraMounts": []map[string]any{
 			bindMountSrc("/var/lib/openvswitch/etc", "/etc/openvswitch"),
 			bindMount("/var/run/openvswitch"),
@@ -218,6 +221,15 @@ func patchCreateMachineConfig(doc map[string]any, cfg InstallerConfig, secrets C
 	}
 	cluster["inlineManifests"] = inlines
 	return nil
+}
+
+func buildKubeletValidSubnets(cfg InstallerConfig) []string {
+	if cfg.NetworkMode == "static" {
+		if _, ipNet, err := net.ParseCIDR(strings.TrimSpace(cfg.IPCIDR)); err == nil {
+			return []string{ipNet.String(), "!100.64.0.0/16", "!10.244.0.0/16"}
+		}
+	}
+	return []string{"0.0.0.0/0", "!100.64.0.0/16", "!10.244.0.0/16"}
 }
 
 func buildNodeLabels(cfg InstallerConfig) map[string]string {
@@ -302,55 +314,101 @@ metadata:
     ark.cloudos.io/managed: "true"
 `) + "\n"
 
-	secretManifests := fmt.Sprintf(`apiVersion: v1
-kind: Secret
-metadata:
-  name: ark-admin-credentials
-  namespace: ark-system
-type: Opaque
-stringData:
-  username: admin
-  password-hash: %q
-  jwt-secret: %q
----
-apiVersion: v1
-kind: Secret
-metadata:
-  name: ark-git-internal-token
-  namespace: flux-system
-type: Opaque
-stringData:
-  username: ark
-  password: %q
----
-apiVersion: v1
-kind: Secret
-metadata:
-  name: ark-git-internal-token
-  namespace: ark-system
-type: Opaque
-stringData:
-  username: ark
-  password: %q
----
-apiVersion: v1
-kind: Secret
-metadata:
-  name: ark-webhook-token
-  namespace: flux-system
-type: Opaque
-stringData:
-  token: %q
----
-apiVersion: v1
-kind: Secret
-metadata:
-  name: ark-webhook-token
-  namespace: ark-system
-type: Opaque
-stringData:
-  token: %q
-`, secrets.AdminPasswordHash, secrets.JWTSecret, secrets.GitAuthToken, secrets.GitAuthToken, secrets.WebhookToken, secrets.WebhookToken)
+	fluxGitSecret := map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Secret",
+		"metadata": map[string]any{
+			"name":      "ark-git-internal-token",
+			"namespace": "flux-system",
+		},
+		"type": "Opaque",
+		"stringData": map[string]any{
+			"username": "ark",
+			"password": secrets.GitAuthToken,
+		},
+	}
+	if strings.TrimSpace(secrets.ClusterCAPEM) != "" {
+		fluxGitSecret["stringData"].(map[string]any)["ca.crt"] = secrets.ClusterCAPEM
+	}
+
+	adminSecret := map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Secret",
+		"metadata": map[string]any{
+			"name":      "ark-admin-credentials",
+			"namespace": "ark-system",
+		},
+		"type": "Opaque",
+		"stringData": map[string]any{
+			"username":      "admin",
+			"password-hash": secrets.AdminPasswordHash,
+			"jwt-secret":    secrets.JWTSecret,
+		},
+	}
+	arkGitSecret := map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Secret",
+		"metadata": map[string]any{
+			"name":      "ark-git-internal-token",
+			"namespace": "ark-system",
+		},
+		"type": "Opaque",
+		"stringData": map[string]any{
+			"username": "ark",
+			"password": secrets.GitAuthToken,
+		},
+	}
+	fluxWebhookSecret := map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Secret",
+		"metadata": map[string]any{
+			"name":      "ark-webhook-token",
+			"namespace": "flux-system",
+		},
+		"type": "Opaque",
+		"stringData": map[string]any{
+			"token": secrets.WebhookToken,
+		},
+	}
+	arkWebhookSecret := map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Secret",
+		"metadata": map[string]any{
+			"name":      "ark-webhook-token",
+			"namespace": "ark-system",
+		},
+		"type": "Opaque",
+		"stringData": map[string]any{
+			"token": secrets.WebhookToken,
+		},
+	}
+	secretDocs := []any{adminSecret, fluxGitSecret, arkGitSecret, fluxWebhookSecret, arkWebhookSecret}
+	if strings.TrimSpace(secrets.ControlPlaneCertPEM) != "" && strings.TrimSpace(secrets.ControlPlaneKeyPEM) != "" {
+		tlsSecret := map[string]any{
+			"apiVersion": "v1",
+			"kind":       "Secret",
+			"metadata": map[string]any{
+				"name":      "ark-control-plane-tls",
+				"namespace": "ark-system",
+			},
+			"type": "Opaque",
+			"stringData": map[string]any{
+				"tls.crt": secrets.ControlPlaneCertPEM,
+				"tls.key": secrets.ControlPlaneKeyPEM,
+				"ca.crt":  secrets.ClusterCAPEM,
+			},
+		}
+		secretDocs = append(secretDocs, tlsSecret)
+	}
+	var secretBuf bytes.Buffer
+	for i, doc := range secretDocs {
+		if i > 0 {
+			secretBuf.WriteString("---\n")
+		}
+		b, _ := yaml.Marshal(doc)
+		secretBuf.Write(b)
+	}
+	secretManifests := secretBuf.String()
 
 	bootstrapRoot := strings.TrimSpace(`
 apiVersion: source.toolkit.fluxcd.io/v1
