@@ -31,6 +31,18 @@ spec:
                 reconcilePolicy:
                   type: string
 ---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ark-tls-ca
+  namespace: ark-system
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -106,18 +118,51 @@ spec:
       nodeSelector:
         node-role.cloudos.io/controller: "true"
       initContainers:
+        - name: tls-legacy-migrate
+          image: ghcr.io/ark-cloud-repo/ark-control-plane:latest
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+              add: ["CHOWN", "DAC_OVERRIDE", "FOWNER"]
+          args:
+            - --mode=kubernetes
+            - --tls-migrate-legacy
+            - --tls-legacy-dir=/var/lib/ark/tls
+            - --tls-pvc-dir=/var/lib/ark-tls-ca/tls
+            - --tls-target-uid=65532
+            - --tls-target-gid=65532
+          resources:
+            requests:
+              cpu: 10m
+              memory: 24Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          volumeMounts:
+            - name: state-git
+              mountPath: /var/lib/ark
+            - name: tls-ca
+              mountPath: /var/lib/ark-tls-ca
         - name: tls-sync
           image: ghcr.io/ark-cloud-repo/ark-control-plane:latest
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
             runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           args:
             - --mode=kubernetes
             - --tls-sync-only
             - --tls-secret-dir=/etc/ark/tls-secret
-            - --tls-pvc-dir=/var/lib/ark/tls
-            - --tls-out-dir=/etc/ark/tls
+            - --tls-pvc-dir=/var/lib/ark-tls-ca/tls
+            - --tls-out-dir=/etc/ark/tls-vol/serving
           env:
             - name: ARK_NODE_IP
               valueFrom:
@@ -131,13 +176,13 @@ spec:
               cpu: 100m
               memory: 64Mi
           volumeMounts:
-            - name: state-git
-              mountPath: /var/lib/ark
+            - name: tls-ca
+              mountPath: /var/lib/ark-tls-ca
             - name: control-plane-tls
               mountPath: /etc/ark/tls-secret
               readOnly: true
             - name: effective-tls
-              mountPath: /etc/ark/tls
+              mountPath: /etc/ark/tls-vol
       containers:
         - name: ark-control-plane
           image: ghcr.io/ark-cloud-repo/ark-control-plane:latest
@@ -145,6 +190,9 @@ spec:
             runAsNonRoot: true
             runAsUser: 65532
             runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
           args:
             - --mode=kubernetes
             - --addr=:8443
@@ -152,8 +200,8 @@ spec:
             - --namespace=ark-system
             - --lease-name=ark-gitengine-lock
             - --tls-enabled=true
-            - --tls-cert=/etc/ark/tls/tls.crt
-            - --tls-key=/etc/ark/tls/tls.key
+            - --tls-cert=/etc/ark/tls-vol/serving/tls.crt
+            - --tls-key=/etc/ark/tls-vol/serving/tls.key
             - --require-auth=true
             - --seed-demo=false
             - --flux-webhook-url=http://notification-controller.flux-system.svc.cluster.local./hook/ark-tenant-webhook
@@ -213,12 +261,15 @@ spec:
             - name: state-git
               mountPath: /var/lib/ark
             - name: effective-tls
-              mountPath: /etc/ark/tls
+              mountPath: /etc/ark/tls-vol
               readOnly: true
       volumes:
         - name: state-git
           persistentVolumeClaim:
             claimName: ark-state-git
+        - name: tls-ca
+          persistentVolumeClaim:
+            claimName: ark-tls-ca
         - name: control-plane-tls
           secret:
             secretName: ark-control-plane-tls

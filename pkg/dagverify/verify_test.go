@@ -181,7 +181,7 @@ func TestBootstrapDAGNegativeMutationsFail(t *testing.T) {
 		{
 			name:    "control-plane missing tls-cert arg",
 			relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
-			oldText: "- --tls-cert=/etc/ark/tls/tls.crt",
+			oldText: "- --tls-cert=/etc/ark/tls-vol/serving/tls.crt",
 			newText: "- --tls-enabled=true",
 		},
 		{
@@ -225,6 +225,48 @@ func TestBootstrapDAGNegativeMutationsFail(t *testing.T) {
 			relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
 			oldText: "name: systemreleases.ark.cloudos.io",
 			newText: "name: othercrds.ark.cloudos.io",
+		},
+		{
+			name:    "SystemRelease CRD missing schema",
+			relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+			oldText: "      schema:\n        openAPIV3Schema:\n          type: object\n          properties:\n            spec:\n              type: object\n              x-kubernetes-preserve-unknown-fields: true\n              properties:\n                version:\n                  type: string\n                talosVersion:\n                  type: string\n                kubernetesVersion:\n                  type: string\n                reconcilePolicy:\n                  type: string",
+			newText: "      deprecated: false",
+		},
+		{
+			name:    "tls-sync effective-tls mountPath mismatch",
+			relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+			oldText: "            - name: effective-tls\n              mountPath: /etc/ark/tls-vol\n      containers:",
+			newText: "            - name: effective-tls\n              mountPath: /etc/ark/other-dir\n      containers:",
+		},
+		{
+			name:    "tls-sync outDir equal to emptyDir mount root",
+			relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+			oldText: "- --tls-out-dir=/etc/ark/tls-vol/serving",
+			newText: "- --tls-out-dir=/etc/ark/tls-vol",
+		},
+		{
+			name:    "tls-sync effective-tls readOnly true",
+			relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+			oldText: "            - name: effective-tls\n              mountPath: /etc/ark/tls-vol\n      containers:",
+			newText: "            - name: effective-tls\n              mountPath: /etc/ark/tls-vol\n              readOnly: true\n      containers:",
+		},
+		{
+			name:    "main container mounts tls-ca",
+			relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+			oldText: "            - name: state-git\n              mountPath: /var/lib/ark\n            - name: effective-tls",
+			newText: "            - name: state-git\n              mountPath: /var/lib/ark\n            - name: tls-ca\n              mountPath: /var/lib/ark-tls-ca\n            - name: effective-tls",
+		},
+		{
+			name:    "ARK_NODE_IP wrong fieldPath",
+			relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+			oldText: "fieldPath: status.hostIP",
+			newText: "fieldPath: status.podIP",
+		},
+		{
+			name:    "image mismatch between tls-sync and main container",
+			relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+			oldText: "- name: tls-sync\n          image: ghcr.io/ark-cloud-repo/ark-control-plane:latest",
+			newText: "- name: tls-sync\n          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.0",
 		},
 		{
 			name:    "missing ark-flux-kustomization-reader role",
@@ -292,6 +334,32 @@ func TestBootstrapDAGNegativeMutationsFail(t *testing.T) {
 		}
 		if err := ValidateBootstrapDAG(tmpRoot); err != nil {
 			t.Fatalf("expected cross-namespace healthCheck not to collide, got %v", err)
+		}
+	})
+
+	t.Run("identical immutable digest pinned across init and main passes", func(t *testing.T) {
+		tmpRoot := t.TempDir()
+		if err := copyDirTree(filepath.Join(realRoot, "bootstrap"), filepath.Join(tmpRoot, "bootstrap")); err != nil {
+			t.Fatalf("copy bootstrap: %v", err)
+		}
+		if err := copyDirTree(filepath.Join(realRoot, "state-template"), filepath.Join(tmpRoot, "state-template")); err != nil {
+			t.Fatalf("copy state-template: %v", err)
+		}
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-3-ark-core", "ark-core.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		pinned := strings.ReplaceAll(
+			string(raw),
+			"ghcr.io/ark-cloud-repo/ark-control-plane:latest",
+			"ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.1@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		)
+		if err := os.WriteFile(target, []byte(pinned), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err != nil {
+			t.Fatalf("expected identical digest-pinned image to pass ValidateBootstrapDAG, got %v", err)
 		}
 	})
 }
@@ -395,9 +463,29 @@ func TestTLSSyncContractAndSystemReleaseCRD(t *testing.T) {
 	}
 
 	caPEM, chainPEM, keyPEM := mustMakeTestCertChainWindow(t, 365*24*time.Hour, 90*24*time.Hour)
-	cert, err := tls.X509KeyPair(chainPEM, keyPEM)
+	emptyDirRoot := filepath.Join(t.TempDir(), "tls-vol")
+	if err := os.MkdirAll(emptyDirRoot, 0o775); err != nil {
+		t.Fatalf("mkdir emptyDirRoot: %v", err)
+	}
+	servingDir := filepath.Join(emptyDirRoot, "serving")
+	if err := os.MkdirAll(servingDir, 0o755); err != nil {
+		t.Fatalf("mkdir servingDir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(servingDir, "ca.crt"), caPEM, 0o644); err != nil {
+		t.Fatalf("write ca.crt: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(servingDir, "tls.crt"), chainPEM, 0o644); err != nil {
+		t.Fatalf("write tls.crt: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(servingDir, "tls.key"), keyPEM, 0o600); err != nil {
+		t.Fatalf("write tls.key: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(servingDir, "ca.key")); !os.IsNotExist(err) {
+		t.Fatalf("serving dir must not contain ca.key, stat err=%v", err)
+	}
+	cert, err := tls.LoadX509KeyPair(filepath.Join(servingDir, "tls.crt"), filepath.Join(servingDir, "tls.key"))
 	if err != nil {
-		t.Fatalf("X509KeyPair: %v", err)
+		t.Fatalf("LoadX509KeyPair: %v", err)
 	}
 	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}})
 	if err != nil {
