@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const InstallerVersion = "v0.2.1"
+var InstallerVersion = "v0.3.1"
 
 var runSttyFunc = func(f *os.File, args ...string) ([]byte, error) {
 	cmd := exec.Command("stty", args...)

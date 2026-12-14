@@ -338,6 +338,7 @@ func ValidateBootstrapDAG(repoRoot string) error {
 	var kubevirtDoc map[string]any
 	var localPathNS map[string]any
 	var arkCoreDeploy map[string]any
+	var systemReleaseCRD map[string]any
 
 	err := filepath.WalkDir(bootstrapDir, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -375,6 +376,8 @@ func ValidateBootstrapDAG(repoRoot string) error {
 				localPathNS = doc
 			case kind == "Deployment" && name == "ark-control-plane":
 				arkCoreDeploy = doc
+			case kind == "CustomResourceDefinition" && strings.HasPrefix(apiVer, "apiextensions.k8s.io/") && name == "systemreleases.ark.cloudos.io":
+				systemReleaseCRD = doc
 			case kind == "Role" && strings.HasPrefix(apiVer, "rbac.authorization.k8s.io/") && ns == "flux-system":
 				fluxRoles[name] = doc
 			case kind == "RoleBinding" && strings.HasPrefix(apiVer, "rbac.authorization.k8s.io/") && ns == "flux-system":
@@ -482,6 +485,9 @@ func ValidateBootstrapDAG(repoRoot string) error {
 	}
 
 	if err := validateControlPlaneTLSManifest(arkCoreDeploy, fluxRoles["ark-git-ca-sync"], fluxRoleBindings["ark-git-ca-sync"]); err != nil {
+		return err
+	}
+	if err := validateSystemReleaseCRD(systemReleaseCRD); err != nil {
 		return err
 	}
 	if err := validateFluxKustomizationReaderRBAC(fluxRoles["ark-flux-kustomization-reader"], fluxRoleBindings["ark-flux-kustomization-reader"]); err != nil {
@@ -751,8 +757,41 @@ func validateControlPlaneTLSManifest(deploy, caRole, caRoleBinding map[string]an
 		return fmt.Errorf("Deployment ark-control-plane missing initContainer tls-sync")
 	}
 	img, _ := syncInit["image"].(string)
-	if !strings.HasPrefix(img, "alpine/k8s:1.32.") {
-		return fmt.Errorf("initContainer tls-sync image %q must pin alpine/k8s:1.32.x for Kubernetes v1.32 compatibility", img)
+	if !strings.HasPrefix(img, "ghcr.io/ark-cloud-repo/ark-control-plane:") {
+		return fmt.Errorf("initContainer tls-sync image %q must use ghcr.io/ark-cloud-repo/ark-control-plane", img)
+	}
+	podFSGroup, hasFSGroup := nestedInt(podSpec, "securityContext", "fsGroup")
+	if !hasFSGroup || podFSGroup != 65532 {
+		return fmt.Errorf("Deployment ark-control-plane pod securityContext.fsGroup must be 65532, got %v", podFSGroup)
+	}
+	initNonRoot, hasInitNonRoot := nestedBool(syncInit, "securityContext", "runAsNonRoot")
+	initUID, hasInitUID := nestedInt(syncInit, "securityContext", "runAsUser")
+	initGID, hasInitGID := nestedInt(syncInit, "securityContext", "runAsGroup")
+	if !hasInitNonRoot || !initNonRoot || !hasInitUID || initUID != 65532 || !hasInitGID || initGID != 65532 {
+		return fmt.Errorf("initContainer tls-sync must run as non-root 65532:65532")
+	}
+	initArgsRaw, _ := syncInit["args"].([]any)
+	initArgs := stringSetFromSlice(initArgsRaw)
+	for _, reqArg := range []string{
+		"--mode=kubernetes",
+		"--tls-sync-only",
+		"--tls-secret-dir=/etc/ark/tls-secret",
+		"--tls-pvc-dir=/var/lib/ark/tls",
+		"--tls-out-dir=/etc/ark/tls",
+	} {
+		if !initArgs[reqArg] {
+			return fmt.Errorf("initContainer tls-sync missing required arg %s", reqArg)
+		}
+	}
+	hasNodeIPEnv := false
+	for _, raw := range nestedSlice(syncInit, "env") {
+		if e, ok := raw.(map[string]any); ok && e["name"] == "ARK_NODE_IP" {
+			hasNodeIPEnv = true
+			break
+		}
+	}
+	if !hasNodeIPEnv {
+		return fmt.Errorf("initContainer tls-sync missing ARK_NODE_IP env")
 	}
 	initMounts := make(map[string]bool)
 	for _, raw := range nestedSlice(syncInit, "volumeMounts") {
@@ -767,25 +806,67 @@ func validateControlPlaneTLSManifest(deploy, caRole, caRoleBinding map[string]an
 			return fmt.Errorf("initContainer tls-sync missing volumeMount %s", reqVol)
 		}
 	}
-	var cmdJoined strings.Builder
-	for _, raw := range nestedSlice(syncInit, "command") {
-		if s, ok := raw.(string); ok {
-			cmdJoined.WriteString(s)
-			cmdJoined.WriteByte('\n')
-		}
-	}
-	cmdStr := cmdJoined.String()
-	if !strings.Contains(cmdStr, "ark-git-internal-token") || !strings.Contains(cmdStr, "ca.crt") {
-		return fmt.Errorf("initContainer tls-sync must sync ca.crt into flux-system/ark-git-internal-token")
-	}
-	if !strings.Contains(cmdStr, "-checkend") || !strings.Contains(cmdStr, "openssl verify") {
-		return fmt.Errorf("initContainer tls-sync must verify leaf expiry and CA chain before serving")
-	}
 
 	if err := validateGitCASyncRBAC(caRole, caRoleBinding); err != nil {
 		return err
 	}
 	return nil
+}
+
+func validateSystemReleaseCRD(crd map[string]any) error {
+	if crd == nil {
+		return fmt.Errorf("missing CustomResourceDefinition systemreleases.ark.cloudos.io")
+	}
+	if got := nestedString(crd, "spec", "group"); got != "ark.cloudos.io" {
+		return fmt.Errorf("SystemRelease CRD group = %q, want ark.cloudos.io", got)
+	}
+	if got := nestedString(crd, "spec", "names", "kind"); got != "SystemRelease" {
+		return fmt.Errorf("SystemRelease CRD kind = %q, want SystemRelease", got)
+	}
+	if got := nestedString(crd, "spec", "scope"); got != "Namespaced" {
+		return fmt.Errorf("SystemRelease CRD scope = %q, want Namespaced", got)
+	}
+	hasV1 := false
+	for _, raw := range nestedSlice(crd, "spec", "versions") {
+		if v, ok := raw.(map[string]any); ok {
+			if v["name"] == "v1" && v["served"] == true && v["storage"] == true {
+				hasV1 = true
+				break
+			}
+		}
+	}
+	if !hasV1 {
+		return fmt.Errorf("SystemRelease CRD missing served+storage v1 version")
+	}
+	return nil
+}
+
+func nestedInt(m map[string]any, keys ...string) (int64, bool) {
+	if len(keys) == 0 {
+		return 0, false
+	}
+	cur := m
+	for _, k := range keys[:len(keys)-1] {
+		nxt, ok := cur[k].(map[string]any)
+		if !ok {
+			return 0, false
+		}
+		cur = nxt
+	}
+	v, ok := cur[keys[len(keys)-1]]
+	if !ok {
+		return 0, false
+	}
+	switch n := v.(type) {
+	case int:
+		return int64(n), true
+	case int64:
+		return n, true
+	case float64:
+		return int64(n), true
+	default:
+		return 0, false
+	}
 }
 
 func validateGitCASyncRBAC(roleDoc, bindingDoc map[string]any) error {
