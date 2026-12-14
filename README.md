@@ -2,9 +2,9 @@
 
 Immutable Talos Linux v1.9.5 OS image profiles, Proxmox-style Live TUI Installer ISO (`cmd/ark-installer`), universal hardware-agnostic MachineConfig templates, Sylva-style strict dependency Bootstrap DAG, clean `state-template` GitOps seed tree, and formal `everystate conform` verification for Ark Private Cloud OS.
 
-## Zero-`talosctl` Live Installer Quickstart (`v0.2.0`)
+## Zero-`talosctl` Live Installer Quickstart (`v0.2.1`)
 
-1. **Download & Boot ISO** from [Releases (`v0.2.0`)](https://github.com/ark-cloud-repo/ark-os-image/releases/tag/v0.2.0) (`ark-v0.2.0-installer-amd64.iso`) on bare-metal or KVM/Proxmox VMs.
+1. **Download & Boot ISO** from [Releases (`v0.2.1`)](https://github.com/ark-cloud-repo/ark-os-image/releases/tag/v0.2.1) (`ark-v0.2.1-installer-amd64.iso`) on bare-metal or KVM/Proxmox VMs.
 2. **Interactive TUI Setup (no external CLI needed):**
    - Choose **`create`** (initial cluster) or **`join`** (add nodes 1-by-1 with a single-use SHA-256 CA-pinned Join Token from the Web Console).
    - Select node role (**`all-in-one`**, **`master-only`**, or **`worker-only`**), storage profile (**`lite`** `local-path` default or **`ha`** Longhorn), network (`dhcp` or `static`), target disk (`diskSelector >= 20GB`), and **Admin Password** (hashed with PBKDF2-SHA256).
@@ -15,7 +15,7 @@ Immutable Talos Linux v1.9.5 OS image profiles, Proxmox-style Live TUI Installer
 ## Adding Nodes 1-by-1 (Proxmox-style Clustering)
 
 1. In the Ark Web Console (`Nodes` view), click **`[+ Add Node]`**, pick **`Worker Only`**, **`Master Only`**, or **`All-in-One`**, and generate a 15-minute single-use join token (`arkjoin_...`) with pinned control-plane HTTPS URL and SHA-256 CA fingerprint.
-2. Boot the next machine from **`ark-v0.2.0-installer-amd64.iso`**, choose **`join`**, enter the Control Plane URL, CA SHA-256 fingerprint, and token — the node fetches its MachineConfig over TLS and joins automatically.
+2. Boot the next machine from **`ark-v0.2.1-installer-amd64.iso`**, choose **`join`**, enter the Control Plane URL, CA SHA-256 fingerprint, and token — the node fetches its MachineConfig over TLS and joins automatically.
 
 ## Ultra-Lite Footprint & Structure
 
