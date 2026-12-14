@@ -1,3 +1,52 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ark-git-ca-sync
+  namespace: flux-system
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["ark-git-internal-token"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ark-git-ca-sync
+  namespace: flux-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ark-git-ca-sync
+subjects:
+  - kind: ServiceAccount
+    name: ark-control-plane
+    namespace: ark-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ark-flux-kustomization-reader
+  namespace: flux-system
+rules:
+  - apiGroups: ["kustomize.toolkit.fluxcd.io"]
+    resources: ["kustomizations"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ark-flux-kustomization-reader
+  namespace: flux-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ark-flux-kustomization-reader
+subjects:
+  - kind: ServiceAccount
+    name: ark-control-plane
+    namespace: ark-system
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -21,9 +70,163 @@ spec:
       serviceAccountName: ark-control-plane
       nodeSelector:
         node-role.cloudos.io/controller: "true"
+      initContainers:
+        - name: tls-sync
+          image: alpine/k8s:1.32.6
+          securityContext:
+            runAsUser: 0
+          env:
+            - name: ARK_NODE_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.hostIP
+          command:
+            - /bin/sh
+            - -eu
+            - -c
+            - |
+              TLS_SECRET_DIR="${ARK_TLS_SECRET_DIR:-/etc/ark/tls-secret}"
+              PVC_TLS_DIR="${ARK_PVC_TLS_DIR:-/var/lib/ark/tls}"
+              OUT_TLS_DIR="${ARK_OUT_TLS_DIR:-/etc/ark/tls}"
+              RENEW_BEFORE="${ARK_TLS_RENEW_BEFORE_SECS:-2592000}"
+              mkdir -p "$OUT_TLS_DIR" "$PVC_TLS_DIR"
+              chmod 700 "$PVC_TLS_DIR"
+              chmod 755 "$OUT_TLS_DIR"
+
+              leaf_sans() {
+                SANS="DNS:localhost,DNS:ark-control-plane,DNS:ark-control-plane.ark-system.svc,DNS:ark-control-plane.ark-system.svc.cluster.local,IP:127.0.0.1,IP:::1"
+                if [ -n "${ARK_NODE_IP:-}" ]; then
+                  SANS="${SANS},IP:${ARK_NODE_IP}"
+                fi
+                printf '%s\n' "$SANS"
+              }
+
+              ca_valid_with_key() {
+                test -s "$PVC_TLS_DIR/ca.crt" || return 1
+                test -s "$PVC_TLS_DIR/ca.key" || return 1
+                openssl x509 -in "$PVC_TLS_DIR/ca.crt" -noout -checkend "$RENEW_BEFORE" >/dev/null 2>&1 || return 1
+                CA_PUB="$(openssl x509 -in "$PVC_TLS_DIR/ca.crt" -pubkey -noout 2>/dev/null || true)"
+                KEY_PUB="$(openssl pkey -in "$PVC_TLS_DIR/ca.key" -pubout 2>/dev/null || true)"
+                [ -n "$CA_PUB" ] && [ "$CA_PUB" = "$KEY_PUB" ]
+              }
+
+              leaf_valid() {
+                test -s "$PVC_TLS_DIR/tls.crt" || return 1
+                test -s "$PVC_TLS_DIR/tls.key" || return 1
+                test -s "$PVC_TLS_DIR/ca.crt" || return 1
+                openssl x509 -in "$PVC_TLS_DIR/ca.crt" -noout -checkend "$RENEW_BEFORE" >/dev/null 2>&1 || return 1
+                openssl x509 -in "$PVC_TLS_DIR/tls.crt" -noout -checkend "$RENEW_BEFORE" >/dev/null 2>&1 || return 1
+                openssl verify -CAfile "$PVC_TLS_DIR/ca.crt" -verify_hostname ark-control-plane.ark-system.svc.cluster.local "$PVC_TLS_DIR/tls.crt" >/dev/null 2>&1 || return 1
+                LEAF_PUB="$(openssl x509 -in "$PVC_TLS_DIR/tls.crt" -pubkey -noout 2>/dev/null || true)"
+                KEY_PUB="$(openssl pkey -in "$PVC_TLS_DIR/tls.key" -pubout 2>/dev/null || true)"
+                [ -n "$LEAF_PUB" ] && [ "$LEAF_PUB" = "$KEY_PUB" ]
+              }
+
+              generate_leaf_with_ca() {
+                TMP_EXT="$(mktemp)"
+                TMP_CSR="$(mktemp)"
+                printf "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=%s\n" "$(leaf_sans)" > "$TMP_EXT"
+                openssl ecparam -name prime256v1 -genkey -noout -out "$PVC_TLS_DIR/tls.key"
+                openssl req -new -key "$PVC_TLS_DIR/tls.key" -subj "/CN=ark-control-plane/O=ark-cloud-os" -out "$TMP_CSR"
+                openssl x509 -req -in "$TMP_CSR" -CA "$PVC_TLS_DIR/ca.crt" -CAkey "$PVC_TLS_DIR/ca.key" -CAcreateserial -out "$PVC_TLS_DIR/leaf.crt" -days 825 -sha256 -extfile "$TMP_EXT"
+                cat "$PVC_TLS_DIR/leaf.crt" "$PVC_TLS_DIR/ca.crt" > "$PVC_TLS_DIR/tls.crt"
+                rm -f "$TMP_EXT" "$TMP_CSR" "$PVC_TLS_DIR/leaf.crt" "$PVC_TLS_DIR/ca.srl"
+                chmod 600 "$PVC_TLS_DIR/tls.key"
+              }
+
+              generate_ca_and_leaf() {
+                TMP_CA_EXT="$(mktemp)"
+                TMP_CA_CSR="$(mktemp)"
+                printf "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n" > "$TMP_CA_EXT"
+                openssl ecparam -name prime256v1 -genkey -noout -out "$PVC_TLS_DIR/ca.key"
+                openssl req -new -key "$PVC_TLS_DIR/ca.key" -subj "/CN=ark-cluster-ca/O=ark-cloud-os" -out "$TMP_CA_CSR"
+                openssl x509 -req -in "$TMP_CA_CSR" -signkey "$PVC_TLS_DIR/ca.key" -days 3650 -sha256 -extfile "$TMP_CA_EXT" -out "$PVC_TLS_DIR/ca.crt"
+                rm -f "$TMP_CA_EXT" "$TMP_CA_CSR"
+                chmod 600 "$PVC_TLS_DIR/ca.key"
+                generate_leaf_with_ca
+              }
+
+              if ! leaf_valid && test -s "$TLS_SECRET_DIR/tls.crt" && test -s "$TLS_SECRET_DIR/tls.key"; then
+                cp "$TLS_SECRET_DIR/tls.crt" "$PVC_TLS_DIR/tls.crt"
+                cp "$TLS_SECRET_DIR/tls.key" "$PVC_TLS_DIR/tls.key"
+                chmod 600 "$PVC_TLS_DIR/tls.key"
+                if test -s "$TLS_SECRET_DIR/ca.crt"; then
+                  cp "$TLS_SECRET_DIR/ca.crt" "$PVC_TLS_DIR/ca.crt"
+                elif [ ! -s "$PVC_TLS_DIR/ca.crt" ]; then
+                  cp "$TLS_SECRET_DIR/tls.crt" "$PVC_TLS_DIR/ca.crt"
+                fi
+              fi
+
+              if test -s "$TLS_SECRET_DIR/ca.key" && [ ! -s "$PVC_TLS_DIR/ca.key" ]; then
+                if test -s "$PVC_TLS_DIR/ca.crt"; then
+                  SEC_CA_CRT="$PVC_TLS_DIR/ca.crt"
+                  if test -s "$TLS_SECRET_DIR/ca.crt"; then
+                    SEC_CA_CRT="$TLS_SECRET_DIR/ca.crt"
+                  fi
+                  CA_PUB_CHK="$(openssl x509 -in "$SEC_CA_CRT" -pubkey -noout 2>/dev/null || true)"
+                  CA_KEY_CHK="$(openssl pkey -in "$TLS_SECRET_DIR/ca.key" -pubout 2>/dev/null || true)"
+                  if [ -n "$CA_PUB_CHK" ] && [ "$CA_PUB_CHK" = "$CA_KEY_CHK" ]; then
+                    cp "$TLS_SECRET_DIR/ca.key" "$PVC_TLS_DIR/ca.key"
+                    chmod 600 "$PVC_TLS_DIR/ca.key"
+                  fi
+                fi
+              fi
+
+              if ! leaf_valid; then
+                if ca_valid_with_key; then
+                  generate_leaf_with_ca
+                else
+                  generate_ca_and_leaf
+                fi
+              fi
+
+              cp "$PVC_TLS_DIR/tls.crt" "$OUT_TLS_DIR/tls.crt"
+              cp "$PVC_TLS_DIR/tls.key" "$OUT_TLS_DIR/tls.key"
+              cp "$PVC_TLS_DIR/ca.crt" "$OUT_TLS_DIR/ca.crt"
+              chmod 644 "$OUT_TLS_DIR/tls.crt" "$OUT_TLS_DIR/ca.crt"
+              chmod 600 "$OUT_TLS_DIR/tls.key"
+              APP_UID="${ARK_CONTROL_PLANE_UID:-65532}"
+              APP_GID="${ARK_CONTROL_PLANE_GID:-65532}"
+              if [ "$(id -u)" = "0" ]; then
+                chown "${APP_UID}:${APP_GID}" "$OUT_TLS_DIR/tls.key"
+              fi
+
+              CA_B64="$(base64 < "$OUT_TLS_DIR/ca.crt" | tr -d '\r\n')"
+              if GET_OUT="$(kubectl -n flux-system get secret ark-git-internal-token -o jsonpath='{.data.ca\.crt}' 2>&1)"; then
+                if [ "$GET_OUT" != "$CA_B64" ]; then
+                  kubectl -n flux-system patch secret ark-git-internal-token --type=merge -p "{\"data\":{\"ca.crt\":\"${CA_B64}\"}}" >/dev/null
+                fi
+              else
+                case "$GET_OUT" in
+                  *NotFound*|*"not found"*) ;;
+                  *)
+                    echo "failed to read flux-system/ark-git-internal-token: $GET_OUT" >&2
+                    exit 1
+                    ;;
+                esac
+              fi
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          volumeMounts:
+            - name: state-git
+              mountPath: /var/lib/ark
+            - name: control-plane-tls
+              mountPath: /etc/ark/tls-secret
+              readOnly: true
+            - name: effective-tls
+              mountPath: /etc/ark/tls
       containers:
         - name: ark-control-plane
           image: ghcr.io/ark-cloud-repo/ark-control-plane:latest
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
           args:
             - --mode=kubernetes
             - --addr=:8443
@@ -31,6 +234,8 @@ spec:
             - --namespace=ark-system
             - --lease-name=ark-gitengine-lock
             - --tls-enabled=true
+            - --tls-cert=/etc/ark/tls/tls.crt
+            - --tls-key=/etc/ark/tls/tls.key
             - --require-auth=true
             - --seed-demo=false
             - --flux-webhook-url=http://notification-controller.flux-system.svc.cluster.local./hook/ark-tenant-webhook
@@ -89,10 +294,19 @@ spec:
           volumeMounts:
             - name: state-git
               mountPath: /var/lib/ark
+            - name: effective-tls
+              mountPath: /etc/ark/tls
+              readOnly: true
       volumes:
         - name: state-git
           persistentVolumeClaim:
             claimName: ark-state-git
+        - name: control-plane-tls
+          secret:
+            secretName: ark-control-plane-tls
+            optional: true
+        - name: effective-tls
+          emptyDir: {}
 ---
 apiVersion: v1
 kind: Service

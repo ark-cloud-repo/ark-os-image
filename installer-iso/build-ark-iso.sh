@@ -135,7 +135,7 @@ curl --fail --location --silent --show-error --retry 5 --retry-delay 10 \
 $SUDO cp "${WORK_DIR}/talosctl" "${ROOTFS}/usr/local/bin/talosctl"
 $SUDO chmod 0755 "${ROOTFS}/usr/local/bin/talosctl"
 
-for req_bin in modprobe depmod sgdisk mkfs.vfat xz partx partprobe blockdev mount umount sync ark-installer talosctl; do
+for req_bin in modprobe depmod sgdisk mkfs.vfat xz partx partprobe blockdev mount umount sync stty ark-installer talosctl; do
   $SUDO chroot "${ROOTFS}" /bin/sh -c "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin command -v $req_bin >/dev/null 2>&1" \
     || { echo "error: required live binary missing in rootfs: $req_bin" >&2; exit 1; }
 done

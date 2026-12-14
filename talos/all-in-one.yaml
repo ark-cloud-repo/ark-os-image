@@ -29,6 +29,11 @@ machine:
       - name: kvm
       - name: nbd
   kubelet:
+    nodeIP:
+      validSubnets:
+        - 0.0.0.0/0
+        - "!100.64.0.0/16"
+        - "!10.244.0.0/16"
     extraMounts:
       - destination: /etc/openvswitch
         type: bind

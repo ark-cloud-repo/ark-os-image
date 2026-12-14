@@ -11,7 +11,7 @@ spec:
   interval: 24h
   retryInterval: 1m
   timeout: 10m
-  wait: true
+  wait: false
   prune: true
   path: ./bootstrap/stage-3-ark-core
   sourceRef:
