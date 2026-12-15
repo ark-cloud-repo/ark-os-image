@@ -61,6 +61,10 @@ spec:
   secretRef:
     name: ark-webhook-token
   resources:
+    - apiVersion: source.toolkit.fluxcd.io/v1
+      kind: GitRepository
+      name: ark-state-git
+      namespace: flux-system
     - apiVersion: kustomize.toolkit.fluxcd.io/v1
       kind: Kustomization
       name: ark-tenants

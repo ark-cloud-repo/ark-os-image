@@ -603,3 +603,84 @@ func TestTLSSyncContractAndSystemReleaseCRD(t *testing.T) {
 		t.Fatalf("server TLS handshake failed: %v", sErr)
 	}
 }
+
+func TestV032FluxWebhookReceiverAndRBACContracts(t *testing.T) {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd: %v", err)
+	}
+	realRoot, err := FindRepoRoot(wd)
+	if err != nil {
+		t.Fatalf("FindRepoRoot: %v", err)
+	}
+
+	cloneRepo := func(t *testing.T) string {
+		t.Helper()
+		tmpRoot := t.TempDir()
+		if err := copyDirTree(filepath.Join(realRoot, "bootstrap"), filepath.Join(tmpRoot, "bootstrap")); err != nil {
+			t.Fatalf("copy bootstrap: %v", err)
+		}
+		if err := copyDirTree(filepath.Join(realRoot, "state-template"), filepath.Join(tmpRoot, "state-template")); err != nil {
+			t.Fatalf("copy state-template: %v", err)
+		}
+		return tmpRoot
+	}
+
+	t.Run("rejects single-target Receiver missing GitRepository/ark-state-git", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-3-ark-core", "receiver.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := strings.Replace(
+			string(raw),
+			"    - apiVersion: source.toolkit.fluxcd.io/v1\n      kind: GitRepository\n      name: ark-state-git\n      namespace: flux-system\n",
+			"",
+			1,
+		)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when Receiver drops GitRepository/ark-state-git")
+		}
+	})
+
+	t.Run("rejects legacy --flux-webhook-url flag", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-3-ark-core", "ark-core.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := strings.Replace(
+			string(raw),
+			"            - --flux-webhook-base-url=http://notification-controller.flux-system.svc.cluster.local.\n            - --flux-receiver-name=ark-tenant-webhook",
+			"            - --flux-webhook-url=http://notification-controller.flux-system.svc.cluster.local./hook/ark-tenant-webhook",
+			1,
+		)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when legacy --flux-webhook-url is used")
+		}
+	})
+
+	t.Run("rejects broad RBAC without resourceNames", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-3-ark-core", "ark-core.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := strings.Replace(string(raw), `    resourceNames: ["ark-state-git"]`+"\n", "", 1)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when resourceNames is omitted")
+		}
+	})
+}
