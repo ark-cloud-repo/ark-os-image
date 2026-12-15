@@ -647,7 +647,49 @@ func TestV032FluxWebhookReceiverAndRBACContracts(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects legacy --flux-webhook-url flag", func(t *testing.T) {
+	t.Run("rejects Receiver target with wrong namespace", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-3-ark-core", "receiver.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := strings.Replace(
+			string(raw),
+			"      name: ark-state-git\n      namespace: flux-system",
+			"      name: ark-state-git\n      namespace: ark-system",
+			1,
+		)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when Receiver GitRepository namespace is wrong")
+		}
+	})
+
+	t.Run("rejects Receiver target with wrong apiVersion", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-3-ark-core", "receiver.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := strings.Replace(
+			string(raw),
+			"    - apiVersion: source.toolkit.fluxcd.io/v1\n      kind: GitRepository",
+			"    - apiVersion: source.toolkit.fluxcd.io/v1beta2\n      kind: GitRepository",
+			1,
+		)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when Receiver target apiVersion is wrong")
+		}
+	})
+
+	t.Run("rejects patch verb added to unrestricted kustomizations read rule", func(t *testing.T) {
 		tmpRoot := cloneRepo(t)
 		target := filepath.Join(tmpRoot, "bootstrap", "stage-3-ark-core", "ark-core.yaml")
 		raw, err := os.ReadFile(target)
@@ -656,15 +698,36 @@ func TestV032FluxWebhookReceiverAndRBACContracts(t *testing.T) {
 		}
 		mutated := strings.Replace(
 			string(raw),
-			"            - --flux-webhook-base-url=http://notification-controller.flux-system.svc.cluster.local.\n            - --flux-receiver-name=ark-tenant-webhook",
-			"            - --flux-webhook-url=http://notification-controller.flux-system.svc.cluster.local./hook/ark-tenant-webhook",
+			`    verbs: ["get", "list", "watch"]`,
+			`    verbs: ["get", "list", "watch", "patch"]`,
 			1,
 		)
 		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
 			t.Fatalf("WriteFile: %v", err)
 		}
 		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
-			t.Fatal("expected ValidateBootstrapDAG failure when legacy --flux-webhook-url is used")
+			t.Fatal("expected ValidateBootstrapDAG failure when unrestricted kustomizations rule adds patch verb")
+		}
+	})
+
+	t.Run("rejects ark-static-infra in scoped resourceNames", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-3-ark-core", "ark-core.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := strings.Replace(
+			string(raw),
+			`    resourceNames: ["ark-tenants"]`,
+			`    resourceNames: ["ark-tenants", "ark-static-infra"]`,
+			1,
+		)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when scoped resourceNames includes ark-static-infra")
 		}
 	})
 

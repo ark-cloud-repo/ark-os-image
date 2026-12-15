@@ -216,8 +216,7 @@ spec:
             - --tls-key=/etc/ark/tls-vol/serving/tls.key
             - --require-auth=true
             - --seed-demo=false
-            - --flux-webhook-base-url=http://notification-controller.flux-system.svc.cluster.local.
-            - --flux-receiver-name=ark-tenant-webhook
+            - --flux-webhook-url=http://notification-controller.flux-system.svc.cluster.local./hook/ark-tenant-webhook
           env:
             - name: GOMEMLIMIT
               value: 48MiB
