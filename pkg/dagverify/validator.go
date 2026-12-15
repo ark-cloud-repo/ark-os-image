@@ -711,7 +711,7 @@ func validateControlPlaneTLSManifest(deploy, tlsCAPVC, caRole, caRoleBinding map
 	}
 	cpImg, _ := cpContainer["image"].(string)
 	if !isValidControlPlaneImage(cpImg) {
-		return fmt.Errorf("container ark-control-plane image %q must use ghcr.io/ark-cloud-repo/ark-control-plane", cpImg)
+		return fmt.Errorf("container ark-control-plane image %q must pin an immutable sha256 digest on ghcr.io/ark-cloud-repo/ark-control-plane", cpImg)
 	}
 	if err := validateNonRoot65532ContainerSC(cpContainer, false); err != nil {
 		return fmt.Errorf("container ark-control-plane %w", err)
@@ -863,11 +863,24 @@ func validateControlPlaneTLSManifest(deploy, tlsCAPVC, caRole, caRoleBinding map
 	if m, ok := syncMounts["control-plane-tls"]; !ok || m.mountPath != secDir || !m.readOnly {
 		return fmt.Errorf("initContainer tls-sync control-plane-tls mount (%+v) must be readOnly at %s", m, secDir)
 	}
-	if m, ok := syncMounts["tls-ca"]; !ok || m.readOnly || !isStrictSubdirPath(pvcDir, m.mountPath) {
-		return fmt.Errorf("initContainer tls-sync tls-ca mount (%+v) must be writable parent of %s", m, pvcDir)
+	syncTLSCAMount, ok := syncMounts["tls-ca"]
+	if !ok || syncTLSCAMount.readOnly || !isStrictSubdirPath(pvcDir, syncTLSCAMount.mountPath) {
+		return fmt.Errorf("initContainer tls-sync tls-ca mount (%+v) must be writable parent of %s", syncTLSCAMount, pvcDir)
 	}
-	if m, ok := syncMounts["effective-tls"]; !ok || m.readOnly || !isStrictSubdirPath(outDir, m.mountPath) {
-		return fmt.Errorf("initContainer tls-sync effective-tls mount (%+v) must be writable strict parent of %s", m, outDir)
+	migTLSCARel := relativeSubdirPath("/var/lib/ark-tls-ca/tls", migMounts["tls-ca"].mountPath)
+	syncTLSCARel := relativeSubdirPath(pvcDir, syncTLSCAMount.mountPath)
+	if migTLSCARel == "" || syncTLSCARel != migTLSCARel {
+		return fmt.Errorf("initContainer tls-sync pvcDir relative path %q must match tls-legacy-migrate %q", syncTLSCARel, migTLSCARel)
+	}
+	syncEffMount, ok := syncMounts["effective-tls"]
+	if !ok || syncEffMount.readOnly || !isStrictSubdirPath(outDir, syncEffMount.mountPath) {
+		return fmt.Errorf("initContainer tls-sync effective-tls mount (%+v) must be writable strict parent of %s", syncEffMount, outDir)
+	}
+	syncOutRel := relativeSubdirPath(outDir, syncEffMount.mountPath)
+	cpCertRel := relativeSubdirPath(cpCertArg, cpEffectiveMount.mountPath)
+	cpKeyRel := relativeSubdirPath(cpKeyArg, cpEffectiveMount.mountPath)
+	if syncOutRel == "" || filepath.ToSlash(filepath.Join(syncOutRel, "tls.crt")) != cpCertRel || filepath.ToSlash(filepath.Join(syncOutRel, "tls.key")) != cpKeyRel {
+		return fmt.Errorf("initContainer tls-sync volume-relative outDir %q does not match ark-control-plane %q / %q", syncOutRel, cpCertRel, cpKeyRel)
 	}
 	if filepath.ToSlash(filepath.Join(outDir, "tls.crt")) != cpCertArg || filepath.ToSlash(filepath.Join(outDir, "tls.key")) != cpKeyArg {
 		return fmt.Errorf("initContainer tls-sync outDir %q does not match ark-control-plane --tls-cert=%q / --tls-key=%q", outDir, cpCertArg, cpKeyArg)
@@ -917,6 +930,15 @@ func isStrictSubdirPath(target, mountRoot string) bool {
 	return strings.HasPrefix(cleanTarget, cleanRoot+"/")
 }
 
+func relativeSubdirPath(target, mountRoot string) string {
+	if !isStrictSubdirPath(target, mountRoot) {
+		return ""
+	}
+	cleanTarget := filepath.ToSlash(filepath.Clean(target))
+	cleanRoot := filepath.ToSlash(filepath.Clean(mountRoot))
+	return strings.TrimPrefix(cleanTarget, cleanRoot+"/")
+}
+
 func isValidControlPlaneImage(img string) bool {
 	const prefix = "ghcr.io/ark-cloud-repo/ark-control-plane"
 	if !strings.HasPrefix(img, prefix) {
@@ -934,9 +956,9 @@ func isValidControlPlaneImage(img string) bool {
 		if idx := strings.Index(tagPart, "@"); idx >= 0 {
 			tag := tagPart[:idx]
 			digest := tagPart[idx+1:]
-			return len(tag) > 0 && !strings.ContainsAny(tag, " \t\n/") && strings.HasPrefix(digest, "sha256:") && isHex64(strings.TrimPrefix(digest, "sha256:"))
+			return len(tag) > 0 && !strings.ContainsAny(tag, " \t\n/:@") && strings.HasPrefix(digest, "sha256:") && isHex64(strings.TrimPrefix(digest, "sha256:"))
 		}
-		return len(tagPart) > 0 && !strings.ContainsAny(tagPart, " \t\n/@")
+		return false
 	}
 	return false
 }

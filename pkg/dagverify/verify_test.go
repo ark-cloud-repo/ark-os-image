@@ -19,6 +19,8 @@ import (
 	"time"
 )
 
+const pinnedControlPlaneImage = "ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.1@sha256:d970baedaa488232099ab2d92db83cc57c0c162cc428c6b8b3b276ead80b9e06"
+
 func TestAllYAMLValid(t *testing.T) {
 	wd, err := os.Getwd()
 	if err != nil {
@@ -205,7 +207,7 @@ func TestBootstrapDAGNegativeMutationsFail(t *testing.T) {
 		{
 			name:    "tls-sync uses unsupported alpine image",
 			relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
-			oldText: "- name: tls-sync\n          image: ghcr.io/ark-cloud-repo/ark-control-plane:latest",
+			oldText: "- name: tls-sync\n          image: " + pinnedControlPlaneImage,
 			newText: "- name: tls-sync\n          image: alpine/k8s:1.32.6",
 		},
 		{
@@ -265,8 +267,38 @@ func TestBootstrapDAGNegativeMutationsFail(t *testing.T) {
 		{
 			name:    "image mismatch between tls-sync and main container",
 			relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
-			oldText: "- name: tls-sync\n          image: ghcr.io/ark-cloud-repo/ark-control-plane:latest",
-			newText: "- name: tls-sync\n          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.0",
+			oldText: "- name: tls-sync\n          image: " + pinnedControlPlaneImage,
+			newText: "- name: tls-sync\n          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.1@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		},
+		{
+			name:    "image mismatch between tls-legacy-migrate and main container",
+			relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+			oldText: "- name: tls-legacy-migrate\n          image: " + pinnedControlPlaneImage,
+			newText: "- name: tls-legacy-migrate\n          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.1@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		},
+		{
+			name:    "tls-legacy-migrate forbidden capability",
+			relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+			oldText: `add: ["CHOWN", "DAC_OVERRIDE", "FOWNER"]`,
+			newText: `add: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SYS_ADMIN"]`,
+		},
+		{
+			name:    "missing ark-tls-ca PVC",
+			relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+			oldText: "  name: ark-tls-ca",
+			newText: "  name: other-tls-ca",
+		},
+		{
+			name:    "tls-sync pvcDir relative path mismatch with tls-legacy-migrate",
+			relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+			oldText: "- --tls-secret-dir=/etc/ark/tls-secret\n            - --tls-pvc-dir=/var/lib/ark-tls-ca/tls",
+			newText: "- --tls-secret-dir=/etc/ark/tls-secret\n            - --tls-pvc-dir=/var/lib/ark-tls-ca/other",
+		},
+		{
+			name:    "effective-tls volume-relative mismatch with matching absolute path",
+			relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+			oldText: "            - name: effective-tls\n              mountPath: /etc/ark/tls-vol\n              readOnly: true",
+			newText: "            - name: effective-tls\n              mountPath: /etc/ark\n              readOnly: true",
 		},
 		{
 			name:    "missing ark-flux-kustomization-reader role",
@@ -337,31 +369,53 @@ func TestBootstrapDAGNegativeMutationsFail(t *testing.T) {
 		}
 	})
 
-	t.Run("identical immutable digest pinned across init and main passes", func(t *testing.T) {
-		tmpRoot := t.TempDir()
-		if err := copyDirTree(filepath.Join(realRoot, "bootstrap"), filepath.Join(tmpRoot, "bootstrap")); err != nil {
-			t.Fatalf("copy bootstrap: %v", err)
-		}
-		if err := copyDirTree(filepath.Join(realRoot, "state-template"), filepath.Join(tmpRoot, "state-template")); err != nil {
-			t.Fatalf("copy state-template: %v", err)
-		}
-		target := filepath.Join(tmpRoot, "bootstrap", "stage-3-ark-core", "ark-core.yaml")
-		raw, err := os.ReadFile(target)
-		if err != nil {
-			t.Fatalf("ReadFile: %v", err)
-		}
-		pinned := strings.ReplaceAll(
-			string(raw),
-			"ghcr.io/ark-cloud-repo/ark-control-plane:latest",
-			"ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.1@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-		)
-		if err := os.WriteFile(target, []byte(pinned), 0o644); err != nil {
-			t.Fatalf("WriteFile: %v", err)
-		}
-		if err := ValidateBootstrapDAG(tmpRoot); err != nil {
-			t.Fatalf("expected identical digest-pinned image to pass ValidateBootstrapDAG, got %v", err)
-		}
-	})
+	for _, tc := range []struct {
+		name      string
+		imageRef  string
+		wantError bool
+	}{
+		{
+			name:      "identical digest-only ref pinned across init and main passes",
+			imageRef:  "ghcr.io/ark-cloud-repo/ark-control-plane@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			wantError: false,
+		},
+		{
+			name:      "mutable latest tag fails",
+			imageRef:  "ghcr.io/ark-cloud-repo/ark-control-plane:latest",
+			wantError: true,
+		},
+		{
+			name:      "malformed short digest fails",
+			imageRef:  "ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.1@sha256:deadbeef",
+			wantError: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpRoot := t.TempDir()
+			if err := copyDirTree(filepath.Join(realRoot, "bootstrap"), filepath.Join(tmpRoot, "bootstrap")); err != nil {
+				t.Fatalf("copy bootstrap: %v", err)
+			}
+			if err := copyDirTree(filepath.Join(realRoot, "state-template"), filepath.Join(tmpRoot, "state-template")); err != nil {
+				t.Fatalf("copy state-template: %v", err)
+			}
+			target := filepath.Join(tmpRoot, "bootstrap", "stage-3-ark-core", "ark-core.yaml")
+			raw, err := os.ReadFile(target)
+			if err != nil {
+				t.Fatalf("ReadFile: %v", err)
+			}
+			mutated := strings.ReplaceAll(string(raw), pinnedControlPlaneImage, tc.imageRef)
+			if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+				t.Fatalf("WriteFile: %v", err)
+			}
+			err = ValidateBootstrapDAG(tmpRoot)
+			if tc.wantError && err == nil {
+				t.Fatalf("expected ValidateBootstrapDAG to fail for %s", tc.name)
+			}
+			if !tc.wantError && err != nil {
+				t.Fatalf("expected %s to pass ValidateBootstrapDAG, got %v", tc.name, err)
+			}
+		})
+	}
 }
 
 func copyDirTree(src, dst string) error {
@@ -410,9 +464,10 @@ func TestTLSSyncContractAndSystemReleaseCRD(t *testing.T) {
 
 	var crdDoc map[string]any
 	var fsGroup any
-	var initImage string
+	var migImage, initImage, appImage string
 	var initUID, initGID, initNonRoot any
 	var appNonRoot, appUID, appGID any
+	var syncContainer, appContainer map[string]any
 	for _, doc := range docs {
 		if doc["kind"] == "CustomResourceDefinition" && nestedString(doc, "metadata", "name") == "systemreleases.ark.cloudos.io" {
 			crdDoc = doc
@@ -422,17 +477,25 @@ func TestTLSSyncContractAndSystemReleaseCRD(t *testing.T) {
 				fsGroup = sc
 			}
 			for _, raw := range nestedSlice(doc, "spec", "template", "spec", "initContainers") {
-				if c, ok := raw.(map[string]any); ok && c["name"] == "tls-sync" {
-					initImage, _ = c["image"].(string)
-					if sc, ok := c["securityContext"].(map[string]any); ok {
-						initNonRoot = sc["runAsNonRoot"]
-						initUID = sc["runAsUser"]
-						initGID = sc["runAsGroup"]
+				if c, ok := raw.(map[string]any); ok {
+					switch c["name"] {
+					case "tls-legacy-migrate":
+						migImage, _ = c["image"].(string)
+					case "tls-sync":
+						syncContainer = c
+						initImage, _ = c["image"].(string)
+						if sc, ok := c["securityContext"].(map[string]any); ok {
+							initNonRoot = sc["runAsNonRoot"]
+							initUID = sc["runAsUser"]
+							initGID = sc["runAsGroup"]
+						}
 					}
 				}
 			}
 			for _, raw := range nestedSlice(doc, "spec", "template", "spec", "containers") {
 				if c, ok := raw.(map[string]any); ok && c["name"] == "ark-control-plane" {
+					appContainer = c
+					appImage, _ = c["image"].(string)
 					if sc, ok := c["securityContext"].(map[string]any); ok {
 						appNonRoot = sc["runAsNonRoot"]
 						appUID = sc["runAsUser"]
@@ -452,8 +515,8 @@ func TestTLSSyncContractAndSystemReleaseCRD(t *testing.T) {
 	if got := relDocs[0]["kind"]; got != nestedString(crdDoc, "spec", "names", "kind") {
 		t.Fatalf("SystemRelease kind mismatch: %v vs %v", got, nestedString(crdDoc, "spec", "names", "kind"))
 	}
-	if !strings.HasPrefix(initImage, "ghcr.io/ark-cloud-repo/ark-control-plane:") {
-		t.Fatalf("unexpected tls-sync image %q", initImage)
+	if !isValidControlPlaneImage(initImage) || migImage != appImage || initImage != appImage {
+		t.Fatalf("expected matching pinned immutable control-plane images, got migrate=%q sync=%q main=%q", migImage, initImage, appImage)
 	}
 	if fsGroup != 65532 || initNonRoot != true || initUID != 65532 || initGID != 65532 {
 		t.Fatalf("expected non-root 65532:65532 + fsGroup 65532, got fsGroup=%v nonRoot=%v uid=%v gid=%v", fsGroup, initNonRoot, initUID, initGID)
@@ -462,12 +525,29 @@ func TestTLSSyncContractAndSystemReleaseCRD(t *testing.T) {
 		t.Fatalf("expected ark-control-plane securityContext 65532:65532, got nonRoot=%v uid=%v gid=%v", appNonRoot, appUID, appGID)
 	}
 
+	initMounts := mountMap(syncContainer)
+	appMounts := mountMap(appContainer)
+	syncArgs, _ := syncContainer["args"].([]any)
+	appArgs, _ := appContainer["args"].([]any)
+	initOutDir := argValueWithPrefix(syncArgs, "--tls-out-dir=")
+	appCertArg := argValueWithPrefix(appArgs, "--tls-cert=")
+	appKeyArg := argValueWithPrefix(appArgs, "--tls-key=")
+	initOutRel := relativeSubdirPath(initOutDir, initMounts["effective-tls"].mountPath)
+	appCertRel := relativeSubdirPath(appCertArg, appMounts["effective-tls"].mountPath)
+	appKeyRel := relativeSubdirPath(appKeyArg, appMounts["effective-tls"].mountPath)
+	if initOutRel != "serving" || appCertRel != "serving/tls.crt" || appKeyRel != "serving/tls.key" {
+		t.Fatalf("unexpected effective-tls relative paths: out=%q cert=%q key=%q", initOutRel, appCertRel, appKeyRel)
+	}
+	if filepath.ToSlash(filepath.Join(initOutRel, "tls.crt")) != appCertRel || filepath.ToSlash(filepath.Join(initOutRel, "tls.key")) != appKeyRel {
+		t.Fatalf("effective-tls relative path mismatch: out=%q cert=%q key=%q", initOutRel, appCertRel, appKeyRel)
+	}
+
 	caPEM, chainPEM, keyPEM := mustMakeTestCertChainWindow(t, 365*24*time.Hour, 90*24*time.Hour)
 	emptyDirRoot := filepath.Join(t.TempDir(), "tls-vol")
 	if err := os.MkdirAll(emptyDirRoot, 0o775); err != nil {
 		t.Fatalf("mkdir emptyDirRoot: %v", err)
 	}
-	servingDir := filepath.Join(emptyDirRoot, "serving")
+	servingDir := filepath.Join(emptyDirRoot, filepath.FromSlash(initOutRel))
 	if err := os.MkdirAll(servingDir, 0o755); err != nil {
 		t.Fatalf("mkdir servingDir: %v", err)
 	}
@@ -483,7 +563,10 @@ func TestTLSSyncContractAndSystemReleaseCRD(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(servingDir, "ca.key")); !os.IsNotExist(err) {
 		t.Fatalf("serving dir must not contain ca.key, stat err=%v", err)
 	}
-	cert, err := tls.LoadX509KeyPair(filepath.Join(servingDir, "tls.crt"), filepath.Join(servingDir, "tls.key"))
+	cert, err := tls.LoadX509KeyPair(
+		filepath.Join(emptyDirRoot, filepath.FromSlash(appCertRel)),
+		filepath.Join(emptyDirRoot, filepath.FromSlash(appKeyRel)),
+	)
 	if err != nil {
 		t.Fatalf("LoadX509KeyPair: %v", err)
 	}
