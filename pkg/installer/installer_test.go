@@ -869,3 +869,22 @@ func TestFetchJoinMachineConfigPreservesExistingValidSubnets(t *testing.T) {
 		})
 	}
 }
+
+func TestLiveISOInitNoDuplicateBannerAndBuildInjectsVersion(t *testing.T) {
+	initRaw, err := os.ReadFile(filepath.Join("..", "..", "installer-iso", "init.sh"))
+	if err != nil {
+		t.Fatalf("read init.sh: %v", err)
+	}
+	if strings.Contains(string(initRaw), "Live Installer") {
+		t.Fatalf("installer-iso/init.sh must not print a duplicate Live Installer banner")
+	}
+
+	buildRaw, err := os.ReadFile(filepath.Join("..", "..", "installer-iso", "build-ark-iso.sh"))
+	if err != nil {
+		t.Fatalf("read build-ark-iso.sh: %v", err)
+	}
+	wantLdflag := "github.com/ark-cloud-os/ark-os-image/pkg/installer.InstallerVersion=${RELEASE_VERSION}"
+	if !strings.Contains(string(buildRaw), wantLdflag) {
+		t.Fatalf("build-ark-iso.sh missing ldflag injection for %s", wantLdflag)
+	}
+}

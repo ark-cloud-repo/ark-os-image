@@ -338,6 +338,8 @@ func ValidateBootstrapDAG(repoRoot string) error {
 	var kubevirtDoc map[string]any
 	var localPathNS map[string]any
 	var arkCoreDeploy map[string]any
+	var tlsCAPVC map[string]any
+	var systemReleaseCRD map[string]any
 
 	err := filepath.WalkDir(bootstrapDir, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -367,6 +369,9 @@ func ValidateBootstrapDAG(repoRoot string) error {
 				return fmt.Errorf("%s (%s): hardcoded Secret not permitted in bootstrap Git repo", p, name)
 			case kind == "PersistentVolumeClaim":
 				hasPVC[relDir] = true
+				if ns == "ark-system" && name == "ark-tls-ca" {
+					tlsCAPVC = doc
+				}
 			case kind == "HelmRelease" && strings.Contains(apiVer, "helm.toolkit.fluxcd.io/"):
 				if sus, ok := nestedBool(doc, "spec", "suspend"); ok && sus {
 					hasSuspendedHelmRelease[relDir] = true
@@ -375,6 +380,8 @@ func ValidateBootstrapDAG(repoRoot string) error {
 				localPathNS = doc
 			case kind == "Deployment" && name == "ark-control-plane":
 				arkCoreDeploy = doc
+			case kind == "CustomResourceDefinition" && strings.HasPrefix(apiVer, "apiextensions.k8s.io/") && name == "systemreleases.ark.cloudos.io":
+				systemReleaseCRD = doc
 			case kind == "Role" && strings.HasPrefix(apiVer, "rbac.authorization.k8s.io/") && ns == "flux-system":
 				fluxRoles[name] = doc
 			case kind == "RoleBinding" && strings.HasPrefix(apiVer, "rbac.authorization.k8s.io/") && ns == "flux-system":
@@ -481,7 +488,10 @@ func ValidateBootstrapDAG(repoRoot string) error {
 		}
 	}
 
-	if err := validateControlPlaneTLSManifest(arkCoreDeploy, fluxRoles["ark-git-ca-sync"], fluxRoleBindings["ark-git-ca-sync"]); err != nil {
+	if err := validateControlPlaneTLSManifest(arkCoreDeploy, tlsCAPVC, fluxRoles["ark-git-ca-sync"], fluxRoleBindings["ark-git-ca-sync"]); err != nil {
+		return err
+	}
+	if err := validateSystemReleaseCRD(systemReleaseCRD); err != nil {
 		return err
 	}
 	if err := validateFluxKustomizationReaderRBAC(fluxRoles["ark-flux-kustomization-reader"], fluxRoleBindings["ark-flux-kustomization-reader"]); err != nil {
@@ -674,11 +684,19 @@ func validateKustomizationWaitAndCycles(
 	return nil
 }
 
-func validateControlPlaneTLSManifest(deploy, caRole, caRoleBinding map[string]any) error {
+func validateControlPlaneTLSManifest(deploy, tlsCAPVC, caRole, caRoleBinding map[string]any) error {
+	if tlsCAPVC == nil {
+		return fmt.Errorf("missing PersistentVolumeClaim ark-system/ark-tls-ca")
+	}
 	if deploy == nil {
 		return fmt.Errorf("missing Deployment ark-control-plane")
 	}
 	podSpec := nestedMap(deploy, "spec", "template", "spec")
+	podFSGroup, hasFSGroup := nestedInt(podSpec, "securityContext", "fsGroup")
+	if !hasFSGroup || podFSGroup != 65532 {
+		return fmt.Errorf("Deployment ark-control-plane pod securityContext.fsGroup must be 65532, got %v", podFSGroup)
+	}
+
 	var cpContainer map[string]any
 	for _, raw := range nestedSlice(podSpec, "containers") {
 		if c, ok := raw.(map[string]any); ok {
@@ -691,25 +709,40 @@ func validateControlPlaneTLSManifest(deploy, caRole, caRoleBinding map[string]an
 	if cpContainer == nil {
 		return fmt.Errorf("Deployment ark-control-plane missing container ark-control-plane")
 	}
+	cpImg, _ := cpContainer["image"].(string)
+	if !isValidControlPlaneImage(cpImg) {
+		return fmt.Errorf("container ark-control-plane image %q must pin an immutable sha256 digest on ghcr.io/ark-cloud-repo/ark-control-plane", cpImg)
+	}
+	if err := validateNonRoot65532ContainerSC(cpContainer, false); err != nil {
+		return fmt.Errorf("container ark-control-plane %w", err)
+	}
+
 	argsRaw, _ := cpContainer["args"].([]any)
-	argsSet := stringSetFromSlice(argsRaw)
-	for _, reqArg := range []string{"--tls-cert=/etc/ark/tls/tls.crt", "--tls-key=/etc/ark/tls/tls.key"} {
-		if !argsSet[reqArg] {
-			return fmt.Errorf("ark-control-plane container missing required arg %s", reqArg)
-		}
+	cpCertArg := argValueWithPrefix(argsRaw, "--tls-cert=")
+	cpKeyArg := argValueWithPrefix(argsRaw, "--tls-key=")
+	if cpCertArg == "" {
+		return fmt.Errorf("ark-control-plane container missing required arg --tls-cert=")
 	}
-	var tlsVolName string
-	mountsRaw, _ := cpContainer["volumeMounts"].([]any)
-	for _, raw := range mountsRaw {
-		if m, ok := raw.(map[string]any); ok {
-			if mp, _ := m["mountPath"].(string); mp == "/etc/ark/tls" {
-				tlsVolName, _ = m["name"].(string)
-				break
-			}
-		}
+	if cpKeyArg == "" {
+		return fmt.Errorf("ark-control-plane container missing required arg --tls-key=")
 	}
-	if tlsVolName == "" {
-		return fmt.Errorf("ark-control-plane container missing volumeMount at /etc/ark/tls")
+
+	cpMounts := mountMap(cpContainer)
+	if _, hasTLSCAMount := cpMounts["tls-ca"]; hasTLSCAMount {
+		return fmt.Errorf("ark-control-plane container must not mount tls-ca")
+	}
+	if _, hasSecretMount := cpMounts["control-plane-tls"]; hasSecretMount {
+		return fmt.Errorf("ark-control-plane container must not mount control-plane-tls")
+	}
+	cpEffectiveMount, ok := cpMounts["effective-tls"]
+	if !ok || cpEffectiveMount.mountPath == "" {
+		return fmt.Errorf("ark-control-plane container missing volumeMount effective-tls")
+	}
+	if !cpEffectiveMount.readOnly {
+		return fmt.Errorf("ark-control-plane container volumeMount effective-tls must be readOnly=true")
+	}
+	if !isStrictSubdirPath(cpCertArg, cpEffectiveMount.mountPath) || !isStrictSubdirPath(cpKeyArg, cpEffectiveMount.mountPath) {
+		return fmt.Errorf("ark-control-plane --tls-cert (%q) and --tls-key (%q) must live in a subdirectory under effective-tls mount %q", cpCertArg, cpKeyArg, cpEffectiveMount.mountPath)
 	}
 
 	volumesByName := make(map[string]map[string]any)
@@ -721,15 +754,17 @@ func validateControlPlaneTLSManifest(deploy, caRole, caRoleBinding map[string]an
 		}
 	}
 
-	mainVol := volumesByName[tlsVolName]
+	mainVol := volumesByName["effective-tls"]
 	if mainVol == nil {
-		return fmt.Errorf("Deployment ark-control-plane missing volume %q", tlsVolName)
+		return fmt.Errorf("Deployment ark-control-plane missing volume effective-tls")
 	}
-	_, isEmptyDir := mainVol["emptyDir"].(map[string]any)
-	if !isEmptyDir {
-		return fmt.Errorf("Deployment ark-control-plane volume %q must use emptyDir synced by initContainer tls-sync", tlsVolName)
+	if _, isEmptyDir := mainVol["emptyDir"].(map[string]any); !isEmptyDir {
+		return fmt.Errorf("Deployment ark-control-plane volume effective-tls must use emptyDir")
 	}
-
+	caVol := volumesByName["tls-ca"]
+	if caVol == nil || nestedString(caVol, "persistentVolumeClaim", "claimName") != "ark-tls-ca" {
+		return fmt.Errorf("Deployment ark-control-plane missing volume tls-ca referencing PVC ark-tls-ca")
+	}
 	secretVol := volumesByName["control-plane-tls"]
 	if secretVol == nil || nestedString(secretVol, "secret", "secretName") != "ark-control-plane-tls" {
 		return fmt.Errorf("Deployment ark-control-plane missing volume control-plane-tls referencing secret ark-control-plane-tls")
@@ -738,54 +773,327 @@ func validateControlPlaneTLSManifest(deploy, caRole, caRoleBinding map[string]an
 		return fmt.Errorf("Deployment ark-control-plane volume control-plane-tls must set secret.optional=true for v0.2.1 upgrade compatibility")
 	}
 
-	var syncInit map[string]any
-	for _, raw := range nestedSlice(podSpec, "initContainers") {
+	var migInit, syncInit map[string]any
+	migIdx, syncIdx := -1, -1
+	for idx, raw := range nestedSlice(podSpec, "initContainers") {
 		if c, ok := raw.(map[string]any); ok {
-			if n, _ := c["name"].(string); n == "tls-sync" {
+			switch c["name"] {
+			case "tls-legacy-migrate":
+				migInit = c
+				migIdx = idx
+			case "tls-sync":
 				syncInit = c
-				break
+				syncIdx = idx
 			}
 		}
+	}
+	if migInit == nil {
+		return fmt.Errorf("Deployment ark-control-plane missing initContainer tls-legacy-migrate")
 	}
 	if syncInit == nil {
 		return fmt.Errorf("Deployment ark-control-plane missing initContainer tls-sync")
 	}
-	img, _ := syncInit["image"].(string)
-	if !strings.HasPrefix(img, "alpine/k8s:1.32.") {
-		return fmt.Errorf("initContainer tls-sync image %q must pin alpine/k8s:1.32.x for Kubernetes v1.32 compatibility", img)
+	if migIdx > syncIdx {
+		return fmt.Errorf("initContainer tls-legacy-migrate must appear before tls-sync")
 	}
-	initMounts := make(map[string]bool)
-	for _, raw := range nestedSlice(syncInit, "volumeMounts") {
-		if m, ok := raw.(map[string]any); ok {
-			if vn, _ := m["name"].(string); vn != "" {
-				initMounts[vn] = true
+
+	migImg, _ := migInit["image"].(string)
+	if !isValidControlPlaneImage(migImg) || migImg != cpImg {
+		return fmt.Errorf("initContainer tls-legacy-migrate image %q must match ark-control-plane image %q", migImg, cpImg)
+	}
+	if err := validateMigrateInitSC(migInit); err != nil {
+		return err
+	}
+	migArgs := stringSetFromSlice(sliceFromMap(migInit, "args"))
+	for _, reqArg := range []string{
+		"--mode=kubernetes",
+		"--tls-migrate-legacy",
+		"--tls-legacy-dir=/var/lib/ark/tls",
+		"--tls-pvc-dir=/var/lib/ark-tls-ca/tls",
+		"--tls-target-uid=65532",
+		"--tls-target-gid=65532",
+	} {
+		if !migArgs[reqArg] {
+			return fmt.Errorf("initContainer tls-legacy-migrate missing required arg %s", reqArg)
+		}
+	}
+	migMounts := mountMap(migInit)
+	if m, ok := migMounts["state-git"]; !ok || m.mountPath != "/var/lib/ark" || m.readOnly {
+		return fmt.Errorf("initContainer tls-legacy-migrate must mount state-git writable at /var/lib/ark")
+	}
+	if m, ok := migMounts["tls-ca"]; !ok || m.mountPath != "/var/lib/ark-tls-ca" || m.readOnly {
+		return fmt.Errorf("initContainer tls-legacy-migrate must mount tls-ca writable at /var/lib/ark-tls-ca")
+	}
+
+	syncImg, _ := syncInit["image"].(string)
+	if !isValidControlPlaneImage(syncImg) || syncImg != cpImg {
+		return fmt.Errorf("initContainer tls-sync image %q must match ark-control-plane image %q", syncImg, cpImg)
+	}
+	if err := validateNonRoot65532ContainerSC(syncInit, true); err != nil {
+		return fmt.Errorf("initContainer tls-sync %w", err)
+	}
+	initArgsRaw, _ := syncInit["args"].([]any)
+	initArgs := stringSetFromSlice(initArgsRaw)
+	for _, reqArg := range []string{"--mode=kubernetes", "--tls-sync-only"} {
+		if !initArgs[reqArg] {
+			return fmt.Errorf("initContainer tls-sync missing required arg %s", reqArg)
+		}
+	}
+	secDir := argValueWithPrefix(initArgsRaw, "--tls-secret-dir=")
+	pvcDir := argValueWithPrefix(initArgsRaw, "--tls-pvc-dir=")
+	outDir := argValueWithPrefix(initArgsRaw, "--tls-out-dir=")
+	if secDir == "" || pvcDir == "" || outDir == "" {
+		return fmt.Errorf("initContainer tls-sync must specify --tls-secret-dir, --tls-pvc-dir, and --tls-out-dir")
+	}
+
+	hasValidNodeIP := false
+	for _, raw := range nestedSlice(syncInit, "env") {
+		if e, ok := raw.(map[string]any); ok && e["name"] == "ARK_NODE_IP" {
+			if nestedString(e, "valueFrom", "fieldRef", "fieldPath") == "status.hostIP" {
+				hasValidNodeIP = true
 			}
+			break
 		}
 	}
-	for _, reqVol := range []string{"control-plane-tls", "state-git", tlsVolName} {
-		if !initMounts[reqVol] {
-			return fmt.Errorf("initContainer tls-sync missing volumeMount %s", reqVol)
-		}
+	if !hasValidNodeIP {
+		return fmt.Errorf("initContainer tls-sync ARK_NODE_IP env must bind valueFrom.fieldRef.fieldPath=status.hostIP")
 	}
-	var cmdJoined strings.Builder
-	for _, raw := range nestedSlice(syncInit, "command") {
-		if s, ok := raw.(string); ok {
-			cmdJoined.WriteString(s)
-			cmdJoined.WriteByte('\n')
-		}
+
+	syncMounts := mountMap(syncInit)
+	if m, ok := syncMounts["control-plane-tls"]; !ok || m.mountPath != secDir || !m.readOnly {
+		return fmt.Errorf("initContainer tls-sync control-plane-tls mount (%+v) must be readOnly at %s", m, secDir)
 	}
-	cmdStr := cmdJoined.String()
-	if !strings.Contains(cmdStr, "ark-git-internal-token") || !strings.Contains(cmdStr, "ca.crt") {
-		return fmt.Errorf("initContainer tls-sync must sync ca.crt into flux-system/ark-git-internal-token")
+	syncTLSCAMount, ok := syncMounts["tls-ca"]
+	if !ok || syncTLSCAMount.readOnly || !isStrictSubdirPath(pvcDir, syncTLSCAMount.mountPath) {
+		return fmt.Errorf("initContainer tls-sync tls-ca mount (%+v) must be writable parent of %s", syncTLSCAMount, pvcDir)
 	}
-	if !strings.Contains(cmdStr, "-checkend") || !strings.Contains(cmdStr, "openssl verify") {
-		return fmt.Errorf("initContainer tls-sync must verify leaf expiry and CA chain before serving")
+	migTLSCARel := relativeSubdirPath("/var/lib/ark-tls-ca/tls", migMounts["tls-ca"].mountPath)
+	syncTLSCARel := relativeSubdirPath(pvcDir, syncTLSCAMount.mountPath)
+	if migTLSCARel == "" || syncTLSCARel != migTLSCARel {
+		return fmt.Errorf("initContainer tls-sync pvcDir relative path %q must match tls-legacy-migrate %q", syncTLSCARel, migTLSCARel)
+	}
+	syncEffMount, ok := syncMounts["effective-tls"]
+	if !ok || syncEffMount.readOnly || !isStrictSubdirPath(outDir, syncEffMount.mountPath) {
+		return fmt.Errorf("initContainer tls-sync effective-tls mount (%+v) must be writable strict parent of %s", syncEffMount, outDir)
+	}
+	syncOutRel := relativeSubdirPath(outDir, syncEffMount.mountPath)
+	cpCertRel := relativeSubdirPath(cpCertArg, cpEffectiveMount.mountPath)
+	cpKeyRel := relativeSubdirPath(cpKeyArg, cpEffectiveMount.mountPath)
+	if syncOutRel == "" || filepath.ToSlash(filepath.Join(syncOutRel, "tls.crt")) != cpCertRel || filepath.ToSlash(filepath.Join(syncOutRel, "tls.key")) != cpKeyRel {
+		return fmt.Errorf("initContainer tls-sync volume-relative outDir %q does not match ark-control-plane %q / %q", syncOutRel, cpCertRel, cpKeyRel)
+	}
+	if filepath.ToSlash(filepath.Join(outDir, "tls.crt")) != cpCertArg || filepath.ToSlash(filepath.Join(outDir, "tls.key")) != cpKeyArg {
+		return fmt.Errorf("initContainer tls-sync outDir %q does not match ark-control-plane --tls-cert=%q / --tls-key=%q", outDir, cpCertArg, cpKeyArg)
 	}
 
 	if err := validateGitCASyncRBAC(caRole, caRoleBinding); err != nil {
 		return err
 	}
 	return nil
+}
+
+type containerMountInfo struct {
+	mountPath string
+	readOnly  bool
+}
+
+func mountMap(c map[string]any) map[string]containerMountInfo {
+	out := make(map[string]containerMountInfo)
+	for _, raw := range nestedSlice(c, "volumeMounts") {
+		if m, ok := raw.(map[string]any); ok {
+			name, _ := m["name"].(string)
+			mp, _ := m["mountPath"].(string)
+			ro, _ := m["readOnly"].(bool)
+			if name != "" {
+				out[name] = containerMountInfo{mountPath: filepath.ToSlash(filepath.Clean(mp)), readOnly: ro}
+			}
+		}
+	}
+	return out
+}
+
+func argValueWithPrefix(args []any, prefix string) string {
+	for _, raw := range args {
+		if s, ok := raw.(string); ok && strings.HasPrefix(s, prefix) {
+			return strings.TrimSpace(strings.TrimPrefix(s, prefix))
+		}
+	}
+	return ""
+}
+
+func isStrictSubdirPath(target, mountRoot string) bool {
+	cleanTarget := filepath.ToSlash(filepath.Clean(target))
+	cleanRoot := filepath.ToSlash(filepath.Clean(mountRoot))
+	if cleanTarget == "." || cleanRoot == "." || cleanTarget == cleanRoot {
+		return false
+	}
+	return strings.HasPrefix(cleanTarget, cleanRoot+"/")
+}
+
+func relativeSubdirPath(target, mountRoot string) string {
+	if !isStrictSubdirPath(target, mountRoot) {
+		return ""
+	}
+	cleanTarget := filepath.ToSlash(filepath.Clean(target))
+	cleanRoot := filepath.ToSlash(filepath.Clean(mountRoot))
+	return strings.TrimPrefix(cleanTarget, cleanRoot+"/")
+}
+
+func isValidControlPlaneImage(img string) bool {
+	const prefix = "ghcr.io/ark-cloud-repo/ark-control-plane"
+	if !strings.HasPrefix(img, prefix) {
+		return false
+	}
+	rest := strings.TrimPrefix(img, prefix)
+	if rest == "" {
+		return false
+	}
+	if strings.HasPrefix(rest, "@sha256:") {
+		return isHex64(strings.TrimPrefix(rest, "@sha256:"))
+	}
+	if strings.HasPrefix(rest, ":") {
+		tagPart := strings.TrimPrefix(rest, ":")
+		if idx := strings.Index(tagPart, "@"); idx >= 0 {
+			tag := tagPart[:idx]
+			digest := tagPart[idx+1:]
+			return len(tag) > 0 && !strings.ContainsAny(tag, " \t\n/:@") && strings.HasPrefix(digest, "sha256:") && isHex64(strings.TrimPrefix(digest, "sha256:"))
+		}
+		return false
+	}
+	return false
+}
+
+func isHex64(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func validateNonRoot65532ContainerSC(c map[string]any, requireRORootFS bool) error {
+	nonRoot, hasNonRoot := nestedBool(c, "securityContext", "runAsNonRoot")
+	uid, hasUID := nestedInt(c, "securityContext", "runAsUser")
+	gid, hasGID := nestedInt(c, "securityContext", "runAsGroup")
+	allowPriv, hasAllowPriv := nestedBool(c, "securityContext", "allowPrivilegeEscalation")
+	if !hasNonRoot || !nonRoot || !hasUID || uid != 65532 || !hasGID || gid != 65532 {
+		return fmt.Errorf("must run as non-root 65532:65532")
+	}
+	if !hasAllowPriv || allowPriv {
+		return fmt.Errorf("must set allowPrivilegeEscalation=false")
+	}
+	if requireRORootFS {
+		roRoot, hasRORoot := nestedBool(c, "securityContext", "readOnlyRootFilesystem")
+		if !hasRORoot || !roRoot {
+			return fmt.Errorf("must set readOnlyRootFilesystem=true")
+		}
+	}
+	drop := stringSetFromSlice(nestedSlice(c, "securityContext", "capabilities", "drop"))
+	if !drop["ALL"] {
+		return fmt.Errorf("must drop ALL capabilities")
+	}
+	return nil
+}
+
+func validateMigrateInitSC(c map[string]any) error {
+	uid, hasUID := nestedInt(c, "securityContext", "runAsUser")
+	gid, hasGID := nestedInt(c, "securityContext", "runAsGroup")
+	allowPriv, hasAllowPriv := nestedBool(c, "securityContext", "allowPrivilegeEscalation")
+	roRoot, hasRORoot := nestedBool(c, "securityContext", "readOnlyRootFilesystem")
+	if !hasUID || uid != 0 || !hasGID || gid != 0 {
+		return fmt.Errorf("initContainer tls-legacy-migrate must run as 0:0 for restricted legacy PVC chown")
+	}
+	if !hasAllowPriv || allowPriv || !hasRORoot || !roRoot {
+		return fmt.Errorf("initContainer tls-legacy-migrate must set allowPrivilegeEscalation=false and readOnlyRootFilesystem=true")
+	}
+	drop := stringSetFromSlice(nestedSlice(c, "securityContext", "capabilities", "drop"))
+	if !drop["ALL"] {
+		return fmt.Errorf("initContainer tls-legacy-migrate must drop ALL capabilities")
+	}
+	allowedAdd := map[string]bool{"CHOWN": true, "DAC_OVERRIDE": true, "FOWNER": true}
+	add := stringSetFromSlice(nestedSlice(c, "securityContext", "capabilities", "add"))
+	if len(add) == 0 {
+		return fmt.Errorf("initContainer tls-legacy-migrate must specify restricted capabilities")
+	}
+	for capName := range add {
+		if !allowedAdd[capName] {
+			return fmt.Errorf("initContainer tls-legacy-migrate forbids capability %s", capName)
+		}
+	}
+	return nil
+}
+
+func validateSystemReleaseCRD(crd map[string]any) error {
+	if crd == nil {
+		return fmt.Errorf("missing CustomResourceDefinition systemreleases.ark.cloudos.io")
+	}
+	if got := nestedString(crd, "spec", "group"); got != "ark.cloudos.io" {
+		return fmt.Errorf("SystemRelease CRD group = %q, want ark.cloudos.io", got)
+	}
+	if got := nestedString(crd, "spec", "names", "kind"); got != "SystemRelease" {
+		return fmt.Errorf("SystemRelease CRD kind = %q, want SystemRelease", got)
+	}
+	if got := nestedString(crd, "spec", "scope"); got != "Namespaced" {
+		return fmt.Errorf("SystemRelease CRD scope = %q, want Namespaced", got)
+	}
+	var v1Doc map[string]any
+	for _, raw := range nestedSlice(crd, "spec", "versions") {
+		if v, ok := raw.(map[string]any); ok {
+			if v["name"] == "v1" && v["served"] == true && v["storage"] == true {
+				v1Doc = v
+				break
+			}
+		}
+	}
+	if v1Doc == nil {
+		return fmt.Errorf("SystemRelease CRD missing served+storage v1 version")
+	}
+	if got := nestedString(v1Doc, "schema", "openAPIV3Schema", "type"); got != "object" {
+		return fmt.Errorf("SystemRelease CRD v1 missing openAPIV3Schema object type")
+	}
+	if got := nestedString(v1Doc, "schema", "openAPIV3Schema", "properties", "spec", "type"); got != "object" {
+		return fmt.Errorf("SystemRelease CRD v1 missing openAPIV3Schema spec object type")
+	}
+	specProps := nestedMap(v1Doc, "schema", "openAPIV3Schema", "properties", "spec", "properties")
+	for _, field := range []string{"version", "talosVersion", "kubernetesVersion", "reconcilePolicy"} {
+		if got := nestedString(specProps, field, "type"); got != "string" {
+			return fmt.Errorf("SystemRelease CRD v1 spec.properties.%s.type = %q, want string", field, got)
+		}
+	}
+	return nil
+}
+
+func nestedInt(m map[string]any, keys ...string) (int64, bool) {
+	if len(keys) == 0 {
+		return 0, false
+	}
+	cur := m
+	for _, k := range keys[:len(keys)-1] {
+		nxt, ok := cur[k].(map[string]any)
+		if !ok {
+			return 0, false
+		}
+		cur = nxt
+	}
+	v, ok := cur[keys[len(keys)-1]]
+	if !ok {
+		return 0, false
+	}
+	switch n := v.(type) {
+	case int:
+		return int64(n), true
+	case int64:
+		return n, true
+	case float64:
+		return int64(n), true
+	default:
+		return 0, false
+	}
 }
 
 func validateGitCASyncRBAC(roleDoc, bindingDoc map[string]any) error {

@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCHEMATIC_FILE="${SCHEMATIC_FILE:-${ROOT_DIR}/imager/schematic.yaml}"
 OUT_DIR="${OUT_DIR:-${ROOT_DIR}/_out}"
-RELEASE_VERSION="${RELEASE_VERSION:-v0.2.1}"
+RELEASE_VERSION="${RELEASE_VERSION:-v0.3.1}"
 TALOS_VERSION="${TALOS_VERSION:-v1.9.5}"
 ALPINE_BRANCH="${ALPINE_BRANCH:-v3.21}"
 ARCH="${ARCH:-amd64}"
@@ -123,7 +123,7 @@ echo "[4/6] Building static ark-installer and bundling talosctl ${TALOS_VERSION}
 $SUDO mkdir -p "${ROOTFS}/usr/local/bin"
 (
   cd "${ROOT_DIR}"
-  CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -ldflags="-s -w" \
+  CGO_ENABLED=0 GOOS=linux GOARCH="${ARCH}" go build -trimpath -ldflags="-s -w -X github.com/ark-cloud-os/ark-os-image/pkg/installer.InstallerVersion=${RELEASE_VERSION}" \
     -o "${WORK_DIR}/ark-installer" ./cmd/ark-installer
 )
 $SUDO cp "${WORK_DIR}/ark-installer" "${ROOTFS}/usr/local/bin/ark-installer"
