@@ -603,3 +603,147 @@ func TestTLSSyncContractAndSystemReleaseCRD(t *testing.T) {
 		t.Fatalf("server TLS handshake failed: %v", sErr)
 	}
 }
+
+func TestV032FluxWebhookReceiverAndRBACContracts(t *testing.T) {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd: %v", err)
+	}
+	realRoot, err := FindRepoRoot(wd)
+	if err != nil {
+		t.Fatalf("FindRepoRoot: %v", err)
+	}
+
+	cloneRepo := func(t *testing.T) string {
+		t.Helper()
+		tmpRoot := t.TempDir()
+		if err := copyDirTree(filepath.Join(realRoot, "bootstrap"), filepath.Join(tmpRoot, "bootstrap")); err != nil {
+			t.Fatalf("copy bootstrap: %v", err)
+		}
+		if err := copyDirTree(filepath.Join(realRoot, "state-template"), filepath.Join(tmpRoot, "state-template")); err != nil {
+			t.Fatalf("copy state-template: %v", err)
+		}
+		return tmpRoot
+	}
+
+	t.Run("rejects single-target Receiver missing GitRepository/ark-state-git", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-3-ark-core", "receiver.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := strings.Replace(
+			string(raw),
+			"    - apiVersion: source.toolkit.fluxcd.io/v1\n      kind: GitRepository\n      name: ark-state-git\n      namespace: flux-system\n",
+			"",
+			1,
+		)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when Receiver drops GitRepository/ark-state-git")
+		}
+	})
+
+	t.Run("rejects Receiver target with wrong namespace", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-3-ark-core", "receiver.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := strings.Replace(
+			string(raw),
+			"      name: ark-state-git\n      namespace: flux-system",
+			"      name: ark-state-git\n      namespace: ark-system",
+			1,
+		)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when Receiver GitRepository namespace is wrong")
+		}
+	})
+
+	t.Run("rejects Receiver target with wrong apiVersion", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-3-ark-core", "receiver.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := strings.Replace(
+			string(raw),
+			"    - apiVersion: source.toolkit.fluxcd.io/v1\n      kind: GitRepository",
+			"    - apiVersion: source.toolkit.fluxcd.io/v1beta2\n      kind: GitRepository",
+			1,
+		)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when Receiver target apiVersion is wrong")
+		}
+	})
+
+	t.Run("rejects patch verb added to unrestricted kustomizations read rule", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-3-ark-core", "ark-core.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := strings.Replace(
+			string(raw),
+			`    verbs: ["get", "list", "watch"]`,
+			`    verbs: ["get", "list", "watch", "patch"]`,
+			1,
+		)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when unrestricted kustomizations rule adds patch verb")
+		}
+	})
+
+	t.Run("rejects ark-static-infra in scoped resourceNames", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-3-ark-core", "ark-core.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := strings.Replace(
+			string(raw),
+			`    resourceNames: ["ark-tenants"]`,
+			`    resourceNames: ["ark-tenants", "ark-static-infra"]`,
+			1,
+		)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when scoped resourceNames includes ark-static-infra")
+		}
+	})
+
+	t.Run("rejects broad RBAC without resourceNames", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-3-ark-core", "ark-core.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := strings.Replace(string(raw), `    resourceNames: ["ark-state-git"]`+"\n", "", 1)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when resourceNames is omitted")
+		}
+	})
+}

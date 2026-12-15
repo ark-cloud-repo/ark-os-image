@@ -544,16 +544,47 @@ func ValidateBootstrapDAG(repoRoot string) error {
 	if !ok {
 		return fmt.Errorf("missing Flux Receiver ark-tenant-webhook")
 	}
+	rxNamespace := strings.TrimSpace(nestedString(rx, "metadata", "namespace"))
+	if rxNamespace == "" {
+		rxNamespace = "flux-system"
+	}
+	if rxNamespace != "flux-system" {
+		return fmt.Errorf("ark-tenant-webhook namespace = %q, want flux-system", rxNamespace)
+	}
 	rxResources := nestedSlice(rx, "spec", "resources")
-	if len(rxResources) != 1 {
-		return fmt.Errorf("ark-tenant-webhook must target exactly 1 Kustomization (ark-tenants), got %d", len(rxResources))
+	if len(rxResources) != 2 {
+		return fmt.Errorf("ark-tenant-webhook must target GitRepository/ark-state-git and Kustomization/ark-tenants, got %d resources", len(rxResources))
 	}
-	targetMap, _ := rxResources[0].(map[string]any)
-	if targetKind, _ := targetMap["kind"].(string); targetKind != "Kustomization" {
-		return fmt.Errorf("ark-tenant-webhook target kind = %q, want Kustomization", targetKind)
+	var hasRepoTarget, hasKustomizationTarget bool
+	for _, raw := range rxResources {
+		targetMap, ok := raw.(map[string]any)
+		if !ok {
+			return fmt.Errorf("ark-tenant-webhook target must be an object")
+		}
+		targetAPI, _ := targetMap["apiVersion"].(string)
+		targetKind, _ := targetMap["kind"].(string)
+		targetName, _ := targetMap["name"].(string)
+		targetNS, _ := targetMap["namespace"].(string)
+		if strings.TrimSpace(targetNS) == "" {
+			targetNS = rxNamespace
+		}
+		switch {
+		case targetAPI == "source.toolkit.fluxcd.io/v1" && targetKind == "GitRepository" && targetName == "ark-state-git" && targetNS == "flux-system":
+			if hasRepoTarget {
+				return fmt.Errorf("ark-tenant-webhook duplicate target GitRepository/ark-state-git")
+			}
+			hasRepoTarget = true
+		case targetAPI == "kustomize.toolkit.fluxcd.io/v1" && targetKind == "Kustomization" && targetName == "ark-tenants" && targetNS == "flux-system":
+			if hasKustomizationTarget {
+				return fmt.Errorf("ark-tenant-webhook duplicate target Kustomization/ark-tenants")
+			}
+			hasKustomizationTarget = true
+		default:
+			return fmt.Errorf("ark-tenant-webhook unexpected target apiVersion=%q kind=%q name=%q namespace=%q", targetAPI, targetKind, targetName, targetNS)
+		}
 	}
-	if targetName, _ := targetMap["name"].(string); targetName != "ark-tenants" {
-		return fmt.Errorf("ark-tenant-webhook target name = %q, want ark-tenants", targetName)
+	if !hasRepoTarget || !hasKustomizationTarget {
+		return fmt.Errorf("ark-tenant-webhook must target both GitRepository/ark-state-git and Kustomization/ark-tenants")
 	}
 
 	if err := validateStateTemplate(repoRoot); err != nil {
@@ -1156,25 +1187,68 @@ func validateGitCASyncRBAC(roleDoc, bindingDoc map[string]any) error {
 	return nil
 }
 
+func stringSetExact(s map[string]bool, want ...string) bool {
+	if len(s) != len(want) {
+		return false
+	}
+	for _, w := range want {
+		if !s[w] {
+			return false
+		}
+	}
+	return true
+}
+
 func validateFluxKustomizationReaderRBAC(roleDoc, bindingDoc map[string]any) error {
 	if roleDoc == nil {
 		return fmt.Errorf("missing Role flux-system/ark-flux-kustomization-reader")
 	}
-	var hasKustomizationRule bool
+	var hasKustomizationRead, hasKustomizationPatch, hasGitRepoPatch, hasReceiverGet bool
 	for _, raw := range nestedSlice(roleDoc, "rules") {
 		rule, ok := raw.(map[string]any)
 		if !ok {
-			continue
+			return fmt.Errorf("Role flux-system/ark-flux-kustomization-reader contains non-object rule")
 		}
 		groups := stringSetFromSlice(sliceFromMap(rule, "apiGroups"))
 		resources := stringSetFromSlice(sliceFromMap(rule, "resources"))
+		names := stringSetFromSlice(sliceFromMap(rule, "resourceNames"))
 		verbs := stringSetFromSlice(sliceFromMap(rule, "verbs"))
-		if groups["kustomize.toolkit.fluxcd.io"] && resources["kustomizations"] && verbs["get"] && verbs["list"] && verbs["watch"] {
-			hasKustomizationRule = true
+		switch {
+		case stringSetExact(groups, "kustomize.toolkit.fluxcd.io") && stringSetExact(resources, "kustomizations") && len(names) == 0 && stringSetExact(verbs, "get", "list", "watch"):
+			if hasKustomizationRead {
+				return fmt.Errorf("Role flux-system/ark-flux-kustomization-reader duplicate kustomizations read rule")
+			}
+			hasKustomizationRead = true
+		case stringSetExact(groups, "kustomize.toolkit.fluxcd.io") && stringSetExact(resources, "kustomizations") && stringSetExact(names, "ark-tenants") && stringSetExact(verbs, "patch"):
+			if hasKustomizationPatch {
+				return fmt.Errorf("Role flux-system/ark-flux-kustomization-reader duplicate kustomizations patch rule")
+			}
+			hasKustomizationPatch = true
+		case stringSetExact(groups, "source.toolkit.fluxcd.io") && stringSetExact(resources, "gitrepositories") && stringSetExact(names, "ark-state-git") && stringSetExact(verbs, "get", "patch"):
+			if hasGitRepoPatch {
+				return fmt.Errorf("Role flux-system/ark-flux-kustomization-reader duplicate gitrepositories rule")
+			}
+			hasGitRepoPatch = true
+		case stringSetExact(groups, "notification.toolkit.fluxcd.io") && stringSetExact(resources, "receivers") && stringSetExact(names, "ark-tenant-webhook") && stringSetExact(verbs, "get"):
+			if hasReceiverGet {
+				return fmt.Errorf("Role flux-system/ark-flux-kustomization-reader duplicate receivers rule")
+			}
+			hasReceiverGet = true
+		default:
+			return fmt.Errorf("Role flux-system/ark-flux-kustomization-reader unexpected rule apiGroups=%v resources=%v resourceNames=%v verbs=%v", sliceFromMap(rule, "apiGroups"), sliceFromMap(rule, "resources"), sliceFromMap(rule, "resourceNames"), sliceFromMap(rule, "verbs"))
 		}
 	}
-	if !hasKustomizationRule {
+	if !hasKustomizationRead {
 		return fmt.Errorf("Role flux-system/ark-flux-kustomization-reader must grant get/list/watch on kustomize.toolkit.fluxcd.io kustomizations")
+	}
+	if !hasKustomizationPatch {
+		return fmt.Errorf("Role flux-system/ark-flux-kustomization-reader must grant patch on kustomization ark-tenants with resourceNames")
+	}
+	if !hasGitRepoPatch {
+		return fmt.Errorf("Role flux-system/ark-flux-kustomization-reader must grant get/patch on gitrepository ark-state-git with resourceNames")
+	}
+	if !hasReceiverGet {
+		return fmt.Errorf("Role flux-system/ark-flux-kustomization-reader must grant get on receiver ark-tenant-webhook with resourceNames")
 	}
 	if bindingDoc == nil {
 		return fmt.Errorf("missing RoleBinding flux-system/ark-flux-kustomization-reader")
