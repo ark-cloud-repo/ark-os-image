@@ -338,6 +338,7 @@ func ValidateBootstrapDAG(repoRoot string) error {
 	var kubevirtDoc map[string]any
 	var localPathNS map[string]any
 	var arkCoreDeploy map[string]any
+	var webConsoleDeploy map[string]any
 	var tlsCAPVC map[string]any
 	var systemReleaseCRD map[string]any
 
@@ -380,6 +381,8 @@ func ValidateBootstrapDAG(repoRoot string) error {
 				localPathNS = doc
 			case kind == "Deployment" && name == "ark-control-plane":
 				arkCoreDeploy = doc
+			case kind == "Deployment" && name == "ark-web-console":
+				webConsoleDeploy = doc
 			case kind == "CustomResourceDefinition" && strings.HasPrefix(apiVer, "apiextensions.k8s.io/") && name == "systemreleases.ark.cloudos.io":
 				systemReleaseCRD = doc
 			case kind == "Role" && strings.HasPrefix(apiVer, "rbac.authorization.k8s.io/") && ns == "flux-system":
@@ -489,6 +492,9 @@ func ValidateBootstrapDAG(repoRoot string) error {
 	}
 
 	if err := validateControlPlaneTLSManifest(arkCoreDeploy, tlsCAPVC, fluxRoles["ark-git-ca-sync"], fluxRoleBindings["ark-git-ca-sync"]); err != nil {
+		return err
+	}
+	if err := validateWebConsoleManifest(webConsoleDeploy); err != nil {
 		return err
 	}
 	if err := validateSystemReleaseCRD(systemReleaseCRD); err != nil {
@@ -970,8 +976,31 @@ func relativeSubdirPath(target, mountRoot string) string {
 	return strings.TrimPrefix(cleanTarget, cleanRoot+"/")
 }
 
-func isValidControlPlaneImage(img string) bool {
-	const prefix = "ghcr.io/ark-cloud-repo/ark-control-plane"
+func validateWebConsoleManifest(deploy map[string]any) error {
+	if deploy == nil {
+		return fmt.Errorf("missing Deployment ark-web-console")
+	}
+	podSpec := nestedMap(deploy, "spec", "template", "spec")
+	var webContainer map[string]any
+	for _, raw := range nestedSlice(podSpec, "containers") {
+		if c, ok := raw.(map[string]any); ok {
+			if n, _ := c["name"].(string); n == "ark-web-console" {
+				webContainer = c
+				break
+			}
+		}
+	}
+	if webContainer == nil {
+		return fmt.Errorf("Deployment ark-web-console missing container ark-web-console")
+	}
+	webImg, _ := webContainer["image"].(string)
+	if !isValidWebConsoleImage(webImg) {
+		return fmt.Errorf("container ark-web-console image %q must pin an immutable sha256 digest on ghcr.io/ark-cloud-repo/ark-web-console", webImg)
+	}
+	return nil
+}
+
+func isValidPinnedGHCRImage(img, prefix string) bool {
 	if !strings.HasPrefix(img, prefix) {
 		return false
 	}
@@ -992,6 +1021,14 @@ func isValidControlPlaneImage(img string) bool {
 		return false
 	}
 	return false
+}
+
+func isValidControlPlaneImage(img string) bool {
+	return isValidPinnedGHCRImage(img, "ghcr.io/ark-cloud-repo/ark-control-plane")
+}
+
+func isValidWebConsoleImage(img string) bool {
+	return isValidPinnedGHCRImage(img, "ghcr.io/ark-cloud-repo/ark-web-console")
 }
 
 func isHex64(s string) bool {
@@ -1172,16 +1209,12 @@ func validateGitCASyncRBAC(roleDoc, bindingDoc map[string]any) error {
 	if nestedString(bindingDoc, "roleRef", "kind") != "Role" || nestedString(bindingDoc, "roleRef", "name") != "ark-git-ca-sync" {
 		return fmt.Errorf("RoleBinding flux-system/ark-git-ca-sync must reference Role/ark-git-ca-sync")
 	}
-	bound := false
-	for _, raw := range nestedSlice(bindingDoc, "subjects") {
-		if sub, ok := raw.(map[string]any); ok {
-			if sub["kind"] == "ServiceAccount" && sub["name"] == "ark-control-plane" && sub["namespace"] == "ark-system" {
-				bound = true
-				break
-			}
-		}
+	subjects := nestedSlice(bindingDoc, "subjects")
+	if len(subjects) != 1 {
+		return fmt.Errorf("RoleBinding flux-system/ark-git-ca-sync must bind exactly 1 subject, got %d", len(subjects))
 	}
-	if !bound {
+	sub, ok := subjects[0].(map[string]any)
+	if !ok || sub["kind"] != "ServiceAccount" || sub["name"] != "ark-control-plane" || sub["namespace"] != "ark-system" {
 		return fmt.Errorf("RoleBinding flux-system/ark-git-ca-sync must bind ServiceAccount ark-system/ark-control-plane")
 	}
 	return nil
@@ -1256,16 +1289,12 @@ func validateFluxKustomizationReaderRBAC(roleDoc, bindingDoc map[string]any) err
 	if nestedString(bindingDoc, "roleRef", "kind") != "Role" || nestedString(bindingDoc, "roleRef", "name") != "ark-flux-kustomization-reader" {
 		return fmt.Errorf("RoleBinding flux-system/ark-flux-kustomization-reader must reference Role/ark-flux-kustomization-reader")
 	}
-	bound := false
-	for _, raw := range nestedSlice(bindingDoc, "subjects") {
-		if sub, ok := raw.(map[string]any); ok {
-			if sub["kind"] == "ServiceAccount" && sub["name"] == "ark-control-plane" && sub["namespace"] == "ark-system" {
-				bound = true
-				break
-			}
-		}
+	subjects := nestedSlice(bindingDoc, "subjects")
+	if len(subjects) != 1 {
+		return fmt.Errorf("RoleBinding flux-system/ark-flux-kustomization-reader must bind exactly 1 subject, got %d", len(subjects))
 	}
-	if !bound {
+	sub, ok := subjects[0].(map[string]any)
+	if !ok || sub["kind"] != "ServiceAccount" || sub["name"] != "ark-control-plane" || sub["namespace"] != "ark-system" {
 		return fmt.Errorf("RoleBinding flux-system/ark-flux-kustomization-reader must bind ServiceAccount ark-system/ark-control-plane")
 	}
 	return nil

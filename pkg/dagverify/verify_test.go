@@ -19,7 +19,8 @@ import (
 	"time"
 )
 
-const pinnedControlPlaneImage = "ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.1@sha256:d970baedaa488232099ab2d92db83cc57c0c162cc428c6b8b3b276ead80b9e06"
+const pinnedControlPlaneImage = "ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.2@sha256:4217278e4eebc6577174f8740bfa8e31630b317663ee10e1ad13b0747b682f0a"
+const pinnedWebConsoleImage = "ghcr.io/ark-cloud-repo/ark-web-console:v0.3.2@sha256:9febcd25af25aa1028aec92ca065616e0053e7060e2492e30cc605a586693fed"
 
 func TestAllYAMLValid(t *testing.T) {
 	wd, err := os.Getwd()
@@ -155,6 +156,7 @@ func TestBootstrapDAGNegativeMutationsFail(t *testing.T) {
 		relFile string
 		oldText string
 		newText string
+		wantErr string
 	}{
 		{
 			name:    "stage3 wait true cycle",
@@ -268,13 +270,13 @@ func TestBootstrapDAGNegativeMutationsFail(t *testing.T) {
 			name:    "image mismatch between tls-sync and main container",
 			relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
 			oldText: "- name: tls-sync\n          image: " + pinnedControlPlaneImage,
-			newText: "- name: tls-sync\n          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.1@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			newText: "- name: tls-sync\n          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.2@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		},
 		{
 			name:    "image mismatch between tls-legacy-migrate and main container",
 			relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
 			oldText: "- name: tls-legacy-migrate\n          image: " + pinnedControlPlaneImage,
-			newText: "- name: tls-legacy-migrate\n          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.1@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			newText: "- name: tls-legacy-migrate\n          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.2@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		},
 		{
 			name:    "tls-legacy-migrate forbidden capability",
@@ -312,6 +314,41 @@ func TestBootstrapDAGNegativeMutationsFail(t *testing.T) {
 			oldText: "      namespace: ark-system",
 			newText: "      namespace: ark-system\n    - apiVersion: kustomize.toolkit.fluxcd.io/v1\n      kind: Kustomization\n      name: ark-tenants\n      namespace: flux-system",
 		},
+		{
+			name:    "web-console mutable latest tag fails",
+			relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+			oldText: "- name: ark-web-console\n          image: " + pinnedWebConsoleImage,
+			newText: "- name: ark-web-console\n          image: ghcr.io/ark-cloud-repo/ark-web-console:latest",
+			wantErr: "container ark-web-console image",
+		},
+		{
+			name:    "web-console mutable version tag without digest fails",
+			relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+			oldText: "- name: ark-web-console\n          image: " + pinnedWebConsoleImage,
+			newText: "- name: ark-web-console\n          image: ghcr.io/ark-cloud-repo/ark-web-console:v0.3.2",
+			wantErr: "container ark-web-console image",
+		},
+		{
+			name:    "web-console malformed short digest fails",
+			relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+			oldText: "- name: ark-web-console\n          image: " + pinnedWebConsoleImage,
+			newText: "- name: ark-web-console\n          image: ghcr.io/ark-cloud-repo/ark-web-console:v0.3.2@sha256:deadbeef",
+			wantErr: "container ark-web-console image",
+		},
+		{
+			name:    "ark-git-ca-sync RoleBinding extra subject fails",
+			relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+			oldText: "  kind: Role\n  name: ark-git-ca-sync\nsubjects:\n  - kind: ServiceAccount\n    name: ark-control-plane\n    namespace: ark-system",
+			newText: "  kind: Role\n  name: ark-git-ca-sync\nsubjects:\n  - kind: ServiceAccount\n    name: ark-control-plane\n    namespace: ark-system\n  - kind: ServiceAccount\n    name: extra-subject\n    namespace: ark-system",
+			wantErr: "RoleBinding flux-system/ark-git-ca-sync must bind exactly 1 subject, got 2",
+		},
+		{
+			name:    "ark-flux-kustomization-reader RoleBinding extra subject fails",
+			relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+			oldText: "  kind: Role\n  name: ark-flux-kustomization-reader\nsubjects:\n  - kind: ServiceAccount\n    name: ark-control-plane\n    namespace: ark-system",
+			newText: "  kind: Role\n  name: ark-flux-kustomization-reader\nsubjects:\n  - kind: ServiceAccount\n    name: ark-control-plane\n    namespace: ark-system\n  - kind: ServiceAccount\n    name: extra-subject\n    namespace: ark-system",
+			wantErr: "RoleBinding flux-system/ark-flux-kustomization-reader must bind exactly 1 subject, got 2",
+		},
 	}
 
 	for _, tc := range cases {
@@ -336,8 +373,12 @@ func TestBootstrapDAGNegativeMutationsFail(t *testing.T) {
 			if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
 				t.Fatalf("WriteFile: %v", err)
 			}
-			if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			err = ValidateBootstrapDAG(tmpRoot)
+			if err == nil {
 				t.Fatalf("expected ValidateBootstrapDAG to reject mutation %q", tc.name)
+			}
+			if tc.wantErr != "" && !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("mutation %q error = %q, want substring %q", tc.name, err.Error(), tc.wantErr)
 			}
 		})
 	}
@@ -386,7 +427,7 @@ func TestBootstrapDAGNegativeMutationsFail(t *testing.T) {
 		},
 		{
 			name:      "malformed short digest fails",
-			imageRef:  "ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.1@sha256:deadbeef",
+			imageRef:  "ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.2@sha256:deadbeef",
 			wantError: true,
 		},
 	} {
