@@ -158,6 +158,8 @@ func patchCreateMachineConfig(doc map[string]any, cfg InstallerConfig, secrets C
 			{"name": "vhost_net"},
 			{"name": "kvm"},
 			{"name": "nbd"},
+			{"name": "iscsi_tcp"},
+			{"name": "configfs"},
 		},
 	}
 	machine["kubelet"] = map[string]any{
@@ -170,6 +172,8 @@ func patchCreateMachineConfig(doc map[string]any, cfg InstallerConfig, secrets C
 			bindMount("/var/log/openvswitch"),
 			bindMountSrc("/var/lib/ovs-config", "/opt/ovs-config"),
 			bindMount("/etc/cni/net.d"),
+			bindMount("/var/lib/longhorn"),
+			bindMount("/var/mnt"),
 		},
 	}
 	machine["sysctls"] = map[string]any{
@@ -188,6 +192,11 @@ func patchCreateMachineConfig(doc map[string]any, cfg InstallerConfig, secrets C
 		"hostDNS": map[string]any{
 			"enabled":              true,
 			"forwardKubeDNSToHost": true,
+		},
+		"kubernetesTalosAPIAccess": map[string]any{
+			"enabled":                     true,
+			"allowedRoles":                []string{"os:admin"},
+			"allowedKubernetesNamespaces": []string{"ark-system"},
 		},
 	}
 

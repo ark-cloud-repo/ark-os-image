@@ -2,6 +2,12 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: longhorn-system
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/audit: privileged
+    pod-security.kubernetes.io/warn: privileged
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
 ---
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: HelmRepository
@@ -11,30 +17,3 @@ metadata:
 spec:
   interval: 24h
   url: https://charts.longhorn.io
----
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: longhorn
-  namespace: longhorn-system
-spec:
-  interval: 24h
-  suspend: true
-  chart:
-    spec:
-      chart: longhorn
-      version: "1.8.x"
-      sourceRef:
-        kind: HelmRepository
-        name: longhorn
-        namespace: flux-system
-  values:
-    longhornUI:
-      replicas: 0
-    defaultSettings:
-      defaultDataPath: /var/lib/longhorn
-      createDefaultDiskLabeledNodes: true
-      guaranteedInstanceManagerCPU: 5
-    persistence:
-      defaultClass: false
-      defaultClassReplicaCount: 1

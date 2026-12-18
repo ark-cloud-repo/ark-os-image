@@ -90,15 +90,41 @@ func TestCreateModeGeneratesInitConfigWithHashedSecrets(t *testing.T) {
 	}
 	kubeletMap, _ := machine["kubelet"].(map[string]any)
 	extraMounts, _ := kubeletMap["extraMounts"].([]any)
-	foundOVSConfig := false
+	foundMounts := make(map[string]string)
 	for _, em := range extraMounts {
 		m, _ := em.(map[string]any)
-		if m["destination"] == "/opt/ovs-config" && m["source"] == "/var/lib/ovs-config" {
-			foundOVSConfig = true
+		dst, _ := m["destination"].(string)
+		src, _ := m["source"].(string)
+		if dst != "" {
+			foundMounts[dst] = src
 		}
 	}
-	if !foundOVSConfig {
+	if foundMounts["/opt/ovs-config"] != "/var/lib/ovs-config" {
 		t.Fatalf("expected /var/lib/ovs-config -> /opt/ovs-config extraMount")
+	}
+	for _, reqPath := range []string{"/var/lib/longhorn", "/var/mnt"} {
+		if foundMounts[reqPath] != reqPath {
+			t.Fatalf("expected %s extraMount in create config, got %+v", reqPath, foundMounts)
+		}
+	}
+	kernelMap, _ := machine["kernel"].(map[string]any)
+	modNames := make(map[string]bool)
+	for _, item := range kernelMap["modules"].([]any) {
+		if m, ok := item.(map[string]any); ok {
+			if name, _ := m["name"].(string); name != "" {
+				modNames[name] = true
+			}
+		}
+	}
+	for _, reqMod := range []string{"iscsi_tcp", "configfs"} {
+		if !modNames[reqMod] {
+			t.Fatalf("expected kernel module %s in create config", reqMod)
+		}
+	}
+	featuresMap, _ := machine["features"].(map[string]any)
+	talosAPIAccess, _ := featuresMap["kubernetesTalosAPIAccess"].(map[string]any)
+	if enabled, _ := talosAPIAccess["enabled"].(bool); !enabled {
+		t.Fatalf("expected machine.features.kubernetesTalosAPIAccess.enabled == true")
 	}
 
 	cluster, _ := doc["cluster"].(map[string]any)
@@ -886,5 +912,65 @@ func TestLiveISOInitNoDuplicateBannerAndBuildInjectsVersion(t *testing.T) {
 	wantLdflag := "github.com/ark-cloud-os/ark-os-image/pkg/installer.InstallerVersion=${RELEASE_VERSION}"
 	if !strings.Contains(string(buildRaw), wantLdflag) {
 		t.Fatalf("build-ark-iso.sh missing ldflag injection for %s", wantLdflag)
+	}
+}
+
+func TestJoinModeAppendsStorageModulesAndMountsWithoutTalosAPIAccess(t *testing.T) {
+	sampleYAML := "version: v1alpha1\nmachine:\n  type: worker\n  kernel:\n    modules:\n      - name: openvswitch\n  kubelet:\n    extraMounts:\n      - destination: /etc/cni/net.d\n        type: bind\n        source: /etc/cni/net.d\n"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(joinResponse{MachineConfigYAML: sampleYAML})
+	}))
+	defer srv.Close()
+
+	sum := sha256.Sum256(srv.Certificate().Raw)
+	out, err := FetchJoinMachineConfig(context.Background(), InstallerConfig{
+		Mode:          "join",
+		Role:          "worker-only",
+		Hostname:      "ark-worker-04",
+		NetworkMode:   "dhcp",
+		Disk:          "/dev/sda",
+		JoinURL:       srv.URL,
+		JoinToken:     "tok-storage",
+		CAFingerprint: "sha256:" + hex.EncodeToString(sum[:]),
+	})
+	if err != nil {
+		t.Fatalf("FetchJoinMachineConfig: %v", err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal(out, &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	machine := doc["machine"].(map[string]any)
+	mods := make(map[string]bool)
+	for _, item := range machine["kernel"].(map[string]any)["modules"].([]any) {
+		if m, ok := item.(map[string]any); ok {
+			if n, _ := m["name"].(string); n != "" {
+				mods[n] = true
+			}
+		}
+	}
+	for _, req := range []string{"openvswitch", "iscsi_tcp", "configfs"} {
+		if !mods[req] {
+			t.Fatalf("join config missing module %s", req)
+		}
+	}
+	mounts := make(map[string]string)
+	for _, item := range machine["kubelet"].(map[string]any)["extraMounts"].([]any) {
+		if m, ok := item.(map[string]any); ok {
+			if dst, _ := m["destination"].(string); dst != "" {
+				mounts[dst], _ = m["source"].(string)
+			}
+		}
+	}
+	for _, req := range []string{"/etc/cni/net.d", "/var/lib/longhorn", "/var/mnt"} {
+		if mounts[req] != req {
+			t.Fatalf("join config missing mount %s, got %+v", req, mounts)
+		}
+	}
+	if features, ok := machine["features"].(map[string]any); ok {
+		if _, hasTalosAPI := features["kubernetesTalosAPIAccess"]; hasTalosAPI {
+			t.Fatalf("worker join config must never enable kubernetesTalosAPIAccess")
+		}
 	}
 }

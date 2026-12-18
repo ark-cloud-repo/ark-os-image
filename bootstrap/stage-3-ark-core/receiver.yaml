@@ -33,6 +33,44 @@ spec:
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
+  name: ark-storage-infra
+  namespace: flux-system
+  annotations:
+    ark.cloudos.io/reconcile-mode: webhook-targeted
+spec:
+  dependsOn:
+    - name: ark-stage-3-ark-core
+  interval: 24h
+  retryInterval: 1m
+  prune: true
+  wait: false
+  path: ./storage/infra
+  sourceRef:
+    kind: GitRepository
+    name: ark-state-git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: ark-storage-clusters
+  namespace: flux-system
+  annotations:
+    ark.cloudos.io/reconcile-mode: webhook-targeted
+spec:
+  dependsOn:
+    - name: ark-storage-infra
+  interval: 24h
+  retryInterval: 15s
+  prune: true
+  wait: false
+  path: ./storage/clusters
+  sourceRef:
+    kind: GitRepository
+    name: ark-state-git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
   name: ark-static-infra
   namespace: flux-system
   annotations:
@@ -55,7 +93,7 @@ metadata:
   name: ark-tenant-webhook
   namespace: flux-system
   annotations:
-    ark.cloudos.io/path-scope: tenants/
+    ark.cloudos.io/path-scope: tenants/,storage/
 spec:
   type: generic
   secretRef:
@@ -68,4 +106,12 @@ spec:
     - apiVersion: kustomize.toolkit.fluxcd.io/v1
       kind: Kustomization
       name: ark-tenants
+      namespace: flux-system
+    - apiVersion: kustomize.toolkit.fluxcd.io/v1
+      kind: Kustomization
+      name: ark-storage-infra
+      namespace: flux-system
+    - apiVersion: kustomize.toolkit.fluxcd.io/v1
+      kind: Kustomization
+      name: ark-storage-clusters
       namespace: flux-system

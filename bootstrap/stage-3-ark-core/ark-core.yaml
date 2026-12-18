@@ -79,7 +79,7 @@ rules:
     verbs: ["get", "list", "watch"]
   - apiGroups: ["kustomize.toolkit.fluxcd.io"]
     resources: ["kustomizations"]
-    resourceNames: ["ark-tenants"]
+    resourceNames: ["ark-tenants", "ark-storage-infra", "ark-storage-clusters"]
     verbs: ["patch"]
   - apiGroups: ["source.toolkit.fluxcd.io"]
     resources: ["gitrepositories"]
@@ -377,3 +377,317 @@ spec:
       port: 443
       targetPort: https
       nodePort: 30443
+---
+apiVersion: flowcontrol.apiserver.k8s.io/v1
+kind: PriorityLevelConfiguration
+metadata:
+  name: ark-pvc-create
+  labels:
+    ark.cloudos.io/managed: "true"
+spec:
+  type: Limited
+  limited:
+    nominalConcurrencyShares: 10
+    lendablePercent: 0
+    limitResponse:
+      type: Queue
+      queuing:
+        queues: 16
+        handSize: 4
+        queueLengthLimit: 64
+---
+apiVersion: flowcontrol.apiserver.k8s.io/v1
+kind: FlowSchema
+metadata:
+  name: ark-pvc-create
+  labels:
+    ark.cloudos.io/managed: "true"
+spec:
+  matchingPrecedence: 3
+  priorityLevelConfiguration:
+    name: ark-pvc-create
+  distinguisherMethod:
+    type: ByUser
+  rules:
+    - subjects:
+        - kind: Group
+          group:
+            name: "system:authenticated"
+        - kind: Group
+          group:
+            name: "system:unauthenticated"
+      resourceRules:
+        - verbs: ["create", "patch"]
+          apiGroups: [""]
+          resources: ["persistentvolumeclaims"]
+          namespaces: ["*"]
+          clusterScope: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ark-kubernetes-endpoint-reader
+  namespace: default
+rules:
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["endpoints"]
+    resourceNames: ["kubernetes"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ark-kubernetes-endpoint-reader
+  namespace: default
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ark-kubernetes-endpoint-reader
+subjects:
+  - kind: ServiceAccount
+    name: ark-control-plane
+    namespace: ark-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ark-apiserver-pod-reader
+  namespace: kube-system
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ark-apiserver-pod-reader
+  namespace: kube-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ark-apiserver-pod-reader
+subjects:
+  - kind: ServiceAccount
+    name: ark-control-plane
+    namespace: ark-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ark-probe-pod-verifier
+  namespace: ark-system
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ark-probe-pod-verifier
+  namespace: ark-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ark-probe-pod-verifier
+subjects:
+  - kind: ServiceAccount
+    name: ark-control-plane
+    namespace: ark-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ark-probe-ca-sync
+  namespace: ark-system
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["ark-probe-ca"]
+    verbs: ["get", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ark-probe-ca-sync
+  namespace: ark-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ark-probe-ca-sync
+subjects:
+  - kind: ServiceAccount
+    name: ark-control-plane
+    namespace: ark-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ark-democratic-csi-secrets
+  namespace: democratic-csi
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ark-democratic-csi-secrets
+  namespace: democratic-csi
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ark-democratic-csi-secrets
+subjects:
+  - kind: ServiceAccount
+    name: ark-control-plane
+    namespace: ark-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ark-local-path-config-migrator
+  namespace: local-path-storage
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["local-path-config"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ark-local-path-config-migrator
+  namespace: local-path-storage
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ark-local-path-config-migrator
+subjects:
+  - kind: ServiceAccount
+    name: ark-control-plane
+    namespace: ark-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ark-csi-nfs-migrator
+  namespace: csi-nfs
+rules:
+  - apiGroups: ["helm.toolkit.fluxcd.io"]
+    resources: ["helmreleases"]
+    resourceNames: ["csi-driver-nfs"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ark-csi-nfs-migrator
+  namespace: csi-nfs
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ark-csi-nfs-migrator
+subjects:
+  - kind: ServiceAccount
+    name: ark-control-plane
+    namespace: ark-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ark-democratic-csi-migrator
+  namespace: democratic-csi
+rules:
+  - apiGroups: ["helm.toolkit.fluxcd.io"]
+    resources: ["helmreleases"]
+    resourceNames: ["democratic-csi"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ark-democratic-csi-migrator
+  namespace: democratic-csi
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ark-democratic-csi-migrator
+subjects:
+  - kind: ServiceAccount
+    name: ark-control-plane
+    namespace: ark-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ark-longhorn-migrator
+  namespace: longhorn-system
+rules:
+  - apiGroups: ["helm.toolkit.fluxcd.io"]
+    resources: ["helmreleases"]
+    resourceNames: ["longhorn"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ark-longhorn-migrator
+  namespace: longhorn-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ark-longhorn-migrator
+subjects:
+  - kind: ServiceAccount
+    name: ark-control-plane
+    namespace: ark-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ark-rook-ceph-migrator
+  namespace: rook-ceph
+rules:
+  - apiGroups: ["helm.toolkit.fluxcd.io"]
+    resources: ["helmreleases"]
+    resourceNames: ["rook-ceph"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ark-rook-ceph-migrator
+  namespace: rook-ceph
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ark-rook-ceph-migrator
+subjects:
+  - kind: ServiceAccount
+    name: ark-control-plane
+    namespace: ark-system
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ark-disk-probe
+  namespace: ark-system
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ark-probe-ca
+  namespace: ark-system
+  labels:
+    ark.cloudos.io/managed: "true"
+  annotations:
+    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
+    kustomize.toolkit.fluxcd.io/prune: disabled
+data: {}

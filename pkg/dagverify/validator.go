@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -129,6 +130,8 @@ func ValidateTalosConfigs(repoRoot string) error {
 		"/var/log/openvswitch",
 		"/opt/ovs-config",
 		"/etc/cni/net.d",
+		"/var/lib/longhorn",
+		"/var/mnt",
 	}
 	expectedLabels := map[string][]string{
 		"talos/controlplane.yaml": {"node-role.cloudos.io/controller", "node-role.cloudos.io/network-gw"},
@@ -186,6 +189,40 @@ func ValidateTalosConfigs(repoRoot string) error {
 		}
 		if mountSet["/opt/ovs-config"] != "/var/lib/ovs-config" {
 			return fmt.Errorf("%s: /opt/ovs-config mount source = %q, want /var/lib/ovs-config", rel, mountSet["/opt/ovs-config"])
+		}
+		if mountSet["/var/lib/longhorn"] != "/var/lib/longhorn" {
+			return fmt.Errorf("%s: /var/lib/longhorn mount source = %q, want /var/lib/longhorn", rel, mountSet["/var/lib/longhorn"])
+		}
+		if mountSet["/var/mnt"] != "/var/mnt" {
+			return fmt.Errorf("%s: /var/mnt mount source = %q, want /var/mnt", rel, mountSet["/var/mnt"])
+		}
+		kernelMods := make(map[string]bool)
+		for _, item := range nestedSlice(doc, "machine", "kernel", "modules") {
+			if m, ok := item.(map[string]any); ok {
+				if modName, _ := m["name"].(string); modName != "" {
+					kernelMods[modName] = true
+				}
+			}
+		}
+		for _, reqMod := range []string{"iscsi_tcp", "configfs"} {
+			if !kernelMods[reqMod] {
+				return fmt.Errorf("%s: missing kernel module %s", rel, reqMod)
+			}
+		}
+		talosAPIEnabled, hasTalosAPI := nestedBool(doc, "machine", "features", "kubernetesTalosAPIAccess", "enabled")
+		if rel == "talos/worker.yaml" {
+			if hasTalosAPI && talosAPIEnabled {
+				return fmt.Errorf("%s: worker config must not enable kubernetesTalosAPIAccess", rel)
+			}
+		} else {
+			if !hasTalosAPI || !talosAPIEnabled {
+				return fmt.Errorf("%s: missing machine.features.kubernetesTalosAPIAccess.enabled=true", rel)
+			}
+			roles := stringSetFromSlice(nestedSlice(doc, "machine", "features", "kubernetesTalosAPIAccess", "allowedRoles"))
+			namespaces := stringSetFromSlice(nestedSlice(doc, "machine", "features", "kubernetesTalosAPIAccess", "allowedKubernetesNamespaces"))
+			if !stringSetExact(roles, "os:admin") || !stringSetExact(namespaces, "ark-system") {
+				return fmt.Errorf("%s: kubernetesTalosAPIAccess must restrict allowedRoles=[os:admin] and allowedKubernetesNamespaces=[ark-system]", rel)
+			}
 		}
 		validSubnets := stringSetFromSlice(nestedSlice(doc, "machine", "kubelet", "nodeIP", "validSubnets"))
 		if !validSubnets["!100.64.0.0/16"] || !validSubnets["!10.244.0.0/16"] {
@@ -332,13 +369,23 @@ func ValidateBootstrapDAG(repoRoot string) error {
 	gitRepos := make(map[string]map[string]any)
 	fluxRoles := make(map[string]map[string]any)
 	fluxRoleBindings := make(map[string]map[string]any)
+	namespacedRoles := make(map[string]map[string]any)
+	namespacedRoleBindings := make(map[string]map[string]any)
+	namespaces := make(map[string]map[string]any)
+	serviceAccounts := make(map[string]map[string]any)
 	hasPVC := make(map[string]bool)
 	hasSuspendedHelmRelease := make(map[string]bool)
 	childKustomizations := make(map[string][]string)
 	var kubevirtDoc map[string]any
 	var localPathNS map[string]any
+	var localPathSC map[string]any
+	var localPathCM map[string]any
+	var probeCAConfigMap map[string]any
 	var arkCoreDeploy map[string]any
 	var webConsoleDeploy map[string]any
+	var diskProbeDS map[string]any
+	var pvcPriorityLevel map[string]any
+	var pvcFlowSchema map[string]any
 	var tlsCAPVC map[string]any
 	var systemReleaseCRD map[string]any
 
@@ -374,21 +421,54 @@ func ValidateBootstrapDAG(repoRoot string) error {
 					tlsCAPVC = doc
 				}
 			case kind == "HelmRelease" && strings.Contains(apiVer, "helm.toolkit.fluxcd.io/"):
+				if pathContainsDirOrSubdir("./bootstrap/stage-1-csi-git", relDir) {
+					return fmt.Errorf("%s (%s/%s): standby HelmReleases must live in state.git storage/infra/backends, not stage-1-csi-git", p, ns, name)
+				}
 				if sus, ok := nestedBool(doc, "spec", "suspend"); ok && sus {
 					hasSuspendedHelmRelease[relDir] = true
 				}
-			case kind == "Namespace" && name == "local-path-storage":
-				localPathNS = doc
+			case kind == "Namespace":
+				namespaces[name] = doc
+				if name == "local-path-storage" {
+					localPathNS = doc
+				}
+			case kind == "StorageClass" && name == "local-path":
+				localPathSC = doc
+			case kind == "ConfigMap" && ns == "local-path-storage" && name == "local-path-config":
+				localPathCM = doc
+			case kind == "ConfigMap" && ns == "ark-system" && name == "ark-probe-ca":
+				probeCAConfigMap = doc
+			case kind == "ServiceAccount":
+				serviceAccounts[kustomizationKey(ns, name)] = doc
 			case kind == "Deployment" && name == "ark-control-plane":
 				arkCoreDeploy = doc
 			case kind == "Deployment" && name == "ark-web-console":
 				webConsoleDeploy = doc
+			case kind == "DaemonSet" && ns == "ark-system" && name == "ark-disk-probe":
+				diskProbeDS = doc
+			case kind == "PriorityLevelConfiguration" && strings.HasPrefix(apiVer, "flowcontrol.apiserver.k8s.io/") && name == "ark-pvc-create":
+				pvcPriorityLevel = doc
+			case kind == "FlowSchema" && strings.HasPrefix(apiVer, "flowcontrol.apiserver.k8s.io/") && name == "ark-pvc-create":
+				pvcFlowSchema = doc
 			case kind == "CustomResourceDefinition" && strings.HasPrefix(apiVer, "apiextensions.k8s.io/") && name == "systemreleases.ark.cloudos.io":
 				systemReleaseCRD = doc
-			case kind == "Role" && strings.HasPrefix(apiVer, "rbac.authorization.k8s.io/") && ns == "flux-system":
-				fluxRoles[name] = doc
-			case kind == "RoleBinding" && strings.HasPrefix(apiVer, "rbac.authorization.k8s.io/") && ns == "flux-system":
-				fluxRoleBindings[name] = doc
+			case kind == "Role" && strings.HasPrefix(apiVer, "rbac.authorization.k8s.io/"):
+				namespacedRoles[kustomizationKey(ns, name)] = doc
+				if ns == "flux-system" {
+					fluxRoles[name] = doc
+				}
+			case kind == "RoleBinding" && strings.HasPrefix(apiVer, "rbac.authorization.k8s.io/"):
+				namespacedRoleBindings[kustomizationKey(ns, name)] = doc
+				if ns == "flux-system" {
+					fluxRoleBindings[name] = doc
+				}
+				if hasServiceAccountSubject(doc, "ark-system", "ark-disk-probe") {
+					return fmt.Errorf("%s: ark-disk-probe must have zero Kubernetes RBAC RoleBindings", p)
+				}
+			case kind == "ClusterRoleBinding" && strings.HasPrefix(apiVer, "rbac.authorization.k8s.io/"):
+				if hasServiceAccountSubject(doc, "ark-system", "ark-disk-probe") {
+					return fmt.Errorf("%s: ark-disk-probe must have zero Kubernetes RBAC ClusterRoleBindings", p)
+				}
 			case kind == "Kustomization" && strings.HasPrefix(apiVer, "kustomize.toolkit.fluxcd.io/"):
 				kustomizations[name] = doc
 				ksKey := kustomizationKey(ns, name)
@@ -490,6 +570,9 @@ func ValidateBootstrapDAG(repoRoot string) error {
 			return fmt.Errorf("Namespace local-path-storage %s = %q, want %s", want.key, got, want.val)
 		}
 	}
+	if err := validateDay2Stage1SeedsAndCSINamespaces(namespaces, localPathSC, localPathCM); err != nil {
+		return err
+	}
 
 	if err := validateControlPlaneTLSManifest(arkCoreDeploy, tlsCAPVC, fluxRoles["ark-git-ca-sync"], fluxRoleBindings["ark-git-ca-sync"]); err != nil {
 		return err
@@ -504,6 +587,19 @@ func ValidateBootstrapDAG(repoRoot string) error {
 		return err
 	}
 	if err := validateArkImagesManifest(repoRoot); err != nil {
+		return err
+	}
+	if err := validateDay2StorageCoreContracts(
+		kustomizations,
+		pvcPriorityLevel,
+		pvcFlowSchema,
+		namespacedRoles,
+		namespacedRoleBindings,
+		serviceAccounts,
+		probeCAConfigMap,
+		diskProbeDS,
+		arkCoreDeploy,
+	); err != nil {
 		return err
 	}
 
@@ -561,10 +657,10 @@ func ValidateBootstrapDAG(repoRoot string) error {
 		return fmt.Errorf("ark-tenant-webhook namespace = %q, want flux-system", rxNamespace)
 	}
 	rxResources := nestedSlice(rx, "spec", "resources")
-	if len(rxResources) != 2 {
-		return fmt.Errorf("ark-tenant-webhook must target GitRepository/ark-state-git and Kustomization/ark-tenants, got %d resources", len(rxResources))
+	if len(rxResources) != 4 {
+		return fmt.Errorf("ark-tenant-webhook must target GitRepository/ark-state-git and Kustomizations ark-tenants, ark-storage-infra, ark-storage-clusters, got %d resources", len(rxResources))
 	}
-	var hasRepoTarget, hasKustomizationTarget bool
+	var hasRepoTarget, hasTenantsTarget, hasStorageInfraTarget, hasStorageClustersTarget bool
 	for _, raw := range rxResources {
 		targetMap, ok := raw.(map[string]any)
 		if !ok {
@@ -584,16 +680,26 @@ func ValidateBootstrapDAG(repoRoot string) error {
 			}
 			hasRepoTarget = true
 		case targetAPI == "kustomize.toolkit.fluxcd.io/v1" && targetKind == "Kustomization" && targetName == "ark-tenants" && targetNS == "flux-system":
-			if hasKustomizationTarget {
+			if hasTenantsTarget {
 				return fmt.Errorf("ark-tenant-webhook duplicate target Kustomization/ark-tenants")
 			}
-			hasKustomizationTarget = true
+			hasTenantsTarget = true
+		case targetAPI == "kustomize.toolkit.fluxcd.io/v1" && targetKind == "Kustomization" && targetName == "ark-storage-infra" && targetNS == "flux-system":
+			if hasStorageInfraTarget {
+				return fmt.Errorf("ark-tenant-webhook duplicate target Kustomization/ark-storage-infra")
+			}
+			hasStorageInfraTarget = true
+		case targetAPI == "kustomize.toolkit.fluxcd.io/v1" && targetKind == "Kustomization" && targetName == "ark-storage-clusters" && targetNS == "flux-system":
+			if hasStorageClustersTarget {
+				return fmt.Errorf("ark-tenant-webhook duplicate target Kustomization/ark-storage-clusters")
+			}
+			hasStorageClustersTarget = true
 		default:
 			return fmt.Errorf("ark-tenant-webhook unexpected target apiVersion=%q kind=%q name=%q namespace=%q", targetAPI, targetKind, targetName, targetNS)
 		}
 	}
-	if !hasRepoTarget || !hasKustomizationTarget {
-		return fmt.Errorf("ark-tenant-webhook must target both GitRepository/ark-state-git and Kustomization/ark-tenants")
+	if !hasRepoTarget || !hasTenantsTarget || !hasStorageInfraTarget || !hasStorageClustersTarget {
+		return fmt.Errorf("ark-tenant-webhook must target GitRepository/ark-state-git and Kustomizations ark-tenants, ark-storage-infra, ark-storage-clusters")
 	}
 
 	if err := validateStateTemplate(repoRoot); err != nil {
@@ -1255,7 +1361,7 @@ func validateFluxKustomizationReaderRBAC(roleDoc, bindingDoc map[string]any) err
 				return fmt.Errorf("Role flux-system/ark-flux-kustomization-reader duplicate kustomizations read rule")
 			}
 			hasKustomizationRead = true
-		case stringSetExact(groups, "kustomize.toolkit.fluxcd.io") && stringSetExact(resources, "kustomizations") && stringSetExact(names, "ark-tenants") && stringSetExact(verbs, "patch"):
+		case stringSetExact(groups, "kustomize.toolkit.fluxcd.io") && stringSetExact(resources, "kustomizations") && stringSetExact(names, "ark-tenants", "ark-storage-infra", "ark-storage-clusters") && stringSetExact(verbs, "patch"):
 			if hasKustomizationPatch {
 				return fmt.Errorf("Role flux-system/ark-flux-kustomization-reader duplicate kustomizations patch rule")
 			}
@@ -1717,4 +1823,409 @@ func nestedBool(doc map[string]any, keys ...string) (bool, bool) {
 	}
 	b, ok := parent[keys[len(keys)-1]].(bool)
 	return b, ok
+}
+
+type rbacRuleExpectation struct {
+	groups    []string
+	resources []string
+	names     []string
+	verbs     []string
+}
+
+func hasServiceAccountSubject(bindingDoc map[string]any, ns, name string) bool {
+	for _, raw := range nestedSlice(bindingDoc, "subjects") {
+		if sub, ok := raw.(map[string]any); ok {
+			if sub["kind"] == "ServiceAccount" && sub["namespace"] == ns && sub["name"] == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func validateDay2Stage1SeedsAndCSINamespaces(
+	namespaces map[string]map[string]any,
+	localPathSC map[string]any,
+	localPathCM map[string]any,
+) error {
+	localNS := namespaces["local-path-storage"]
+	if localNS == nil {
+		return fmt.Errorf("missing Namespace/local-path-storage")
+	}
+	if prune := nestedString(localNS, "metadata", "annotations", "kustomize.toolkit.fluxcd.io/prune"); prune != "disabled" {
+		return fmt.Errorf("Namespace/local-path-storage prune = %q, want disabled", prune)
+	}
+	for _, nsName := range []string{"csi-nfs", "democratic-csi", "longhorn-system", "rook-ceph"} {
+		doc := namespaces[nsName]
+		if doc == nil {
+			return fmt.Errorf("missing standby CSI Namespace/%s", nsName)
+		}
+		for _, lbl := range []string{"enforce", "audit", "warn"} {
+			key := "pod-security.kubernetes.io/" + lbl
+			if got := nestedString(doc, "metadata", "labels", key); got != "privileged" {
+				return fmt.Errorf("Namespace/%s %s = %q, want privileged", nsName, key, got)
+			}
+		}
+		if prune := nestedString(doc, "metadata", "annotations", "kustomize.toolkit.fluxcd.io/prune"); prune != "disabled" {
+			return fmt.Errorf("Namespace/%s prune = %q, want disabled", nsName, prune)
+		}
+	}
+	if localPathSC == nil || localPathCM == nil {
+		return fmt.Errorf("missing StorageClass/local-path or ConfigMap/local-path-config")
+	}
+	for label, doc := range map[string]map[string]any{
+		"StorageClass/local-path":                        localPathSC,
+		"ConfigMap/local-path-storage/local-path-config": localPathCM,
+	} {
+		if ssa := nestedString(doc, "metadata", "annotations", "kustomize.toolkit.fluxcd.io/ssa"); ssa != "IfNotPresent" {
+			return fmt.Errorf("%s ssa = %q, want IfNotPresent", label, ssa)
+		}
+		if prune := nestedString(doc, "metadata", "annotations", "kustomize.toolkit.fluxcd.io/prune"); prune != "disabled" {
+			return fmt.Errorf("%s prune = %q, want disabled", label, prune)
+		}
+	}
+	return nil
+}
+
+func validateDay2StorageCoreContracts(
+	kustomizations map[string]map[string]any,
+	pvcPriorityLevel map[string]any,
+	pvcFlowSchema map[string]any,
+	roles map[string]map[string]any,
+	bindings map[string]map[string]any,
+	serviceAccounts map[string]map[string]any,
+	probeCAConfigMap map[string]any,
+	diskProbeDS map[string]any,
+	arkCoreDeploy map[string]any,
+) error {
+	for _, spec := range []struct {
+		name string
+		dep  string
+		path string
+	}{
+		{name: "ark-storage-infra", dep: "ark-stage-3-ark-core", path: "./storage/infra"},
+		{name: "ark-storage-clusters", dep: "ark-storage-infra", path: "./storage/clusters"},
+	} {
+		ks := kustomizations[spec.name]
+		if ks == nil {
+			return fmt.Errorf("missing Kustomization/%s", spec.name)
+		}
+		if got := nestedString(ks, "spec", "path"); got != spec.path {
+			return fmt.Errorf("Kustomization/%s spec.path = %q, want %s", spec.name, got, spec.path)
+		}
+		if got := nestedString(ks, "spec", "sourceRef", "name"); got != "ark-state-git" {
+			return fmt.Errorf("Kustomization/%s sourceRef.name = %q, want ark-state-git", spec.name, got)
+		}
+		if prune, hasPrune := nestedBool(ks, "spec", "prune"); !hasPrune || !prune {
+			return fmt.Errorf("Kustomization/%s must set spec.prune=true", spec.name)
+		}
+		if waitVal, hasWait := nestedBool(ks, "spec", "wait"); !hasWait || waitVal {
+			return fmt.Errorf("Kustomization/%s must set spec.wait=false", spec.name)
+		}
+		deps := dependencyNames(ks)
+		if len(deps) != 1 || deps[0] != spec.dep {
+			return fmt.Errorf("Kustomization/%s dependsOn = %v, want [%s]", spec.name, deps, spec.dep)
+		}
+	}
+
+	if err := validatePVCFlowControl(pvcPriorityLevel, pvcFlowSchema); err != nil {
+		return err
+	}
+
+	roleSpecs := map[string][]rbacRuleExpectation{
+		"default/ark-kubernetes-endpoint-reader": {
+			{groups: []string{"discovery.k8s.io"}, resources: []string{"endpointslices"}, verbs: []string{"get", "list"}},
+			{groups: []string{""}, resources: []string{"endpoints"}, names: []string{"kubernetes"}, verbs: []string{"get"}},
+		},
+		"kube-system/ark-apiserver-pod-reader": {
+			{groups: []string{""}, resources: []string{"pods"}, verbs: []string{"get", "list"}},
+		},
+		"ark-system/ark-probe-pod-verifier": {
+			{groups: []string{""}, resources: []string{"pods"}, verbs: []string{"get", "list", "watch"}},
+		},
+		"ark-system/ark-probe-ca-sync": {
+			{groups: []string{""}, resources: []string{"configmaps"}, names: []string{"ark-probe-ca"}, verbs: []string{"get", "update", "patch"}},
+		},
+		"democratic-csi/ark-democratic-csi-secrets": {
+			{groups: []string{""}, resources: []string{"secrets"}, verbs: []string{"get", "create", "update", "patch", "delete"}},
+		},
+		"local-path-storage/ark-local-path-config-migrator": {
+			{groups: []string{""}, resources: []string{"configmaps"}, names: []string{"local-path-config"}, verbs: []string{"get", "patch"}},
+		},
+		"csi-nfs/ark-csi-nfs-migrator": {
+			{groups: []string{"helm.toolkit.fluxcd.io"}, resources: []string{"helmreleases"}, names: []string{"csi-driver-nfs"}, verbs: []string{"get", "patch"}},
+		},
+		"democratic-csi/ark-democratic-csi-migrator": {
+			{groups: []string{"helm.toolkit.fluxcd.io"}, resources: []string{"helmreleases"}, names: []string{"democratic-csi"}, verbs: []string{"get", "patch"}},
+		},
+		"longhorn-system/ark-longhorn-migrator": {
+			{groups: []string{"helm.toolkit.fluxcd.io"}, resources: []string{"helmreleases"}, names: []string{"longhorn"}, verbs: []string{"get", "patch"}},
+		},
+		"rook-ceph/ark-rook-ceph-migrator": {
+			{groups: []string{"helm.toolkit.fluxcd.io"}, resources: []string{"helmreleases"}, names: []string{"rook-ceph"}, verbs: []string{"get", "patch"}},
+		},
+	}
+	var roleKeys []string
+	for k := range roleSpecs {
+		roleKeys = append(roleKeys, k)
+	}
+	sort.Strings(roleKeys)
+	for _, key := range roleKeys {
+		if err := validateExactControlPlaneRole(key, roles[key], bindings[key], roleSpecs[key]); err != nil {
+			return err
+		}
+	}
+
+	probeSA := serviceAccounts["ark-system/ark-disk-probe"]
+	if probeSA == nil {
+		return fmt.Errorf("missing ServiceAccount/ark-system/ark-disk-probe")
+	}
+	if autoMount, hasAuto := nestedBool(probeSA, "automountServiceAccountToken"); !hasAuto || autoMount {
+		return fmt.Errorf("ServiceAccount/ark-system/ark-disk-probe must set automountServiceAccountToken=false")
+	}
+	if probeCAConfigMap == nil {
+		return fmt.Errorf("missing ConfigMap/ark-system/ark-probe-ca")
+	}
+	if ssa := nestedString(probeCAConfigMap, "metadata", "annotations", "kustomize.toolkit.fluxcd.io/ssa"); ssa != "IfNotPresent" {
+		return fmt.Errorf("ConfigMap/ark-system/ark-probe-ca ssa = %q, want IfNotPresent", ssa)
+	}
+	if prune := nestedString(probeCAConfigMap, "metadata", "annotations", "kustomize.toolkit.fluxcd.io/prune"); prune != "disabled" {
+		return fmt.Errorf("ConfigMap/ark-system/ark-probe-ca prune = %q, want disabled", prune)
+	}
+	return validateDiskProbeDaemonSet(diskProbeDS, arkCoreDeploy)
+}
+
+func validatePVCFlowControl(plc, fsDoc map[string]any) error {
+	if plc == nil || fsDoc == nil {
+		return fmt.Errorf("missing PriorityLevelConfiguration/ark-pvc-create or FlowSchema/ark-pvc-create")
+	}
+	if got := nestedString(plc, "spec", "type"); got != "Limited" {
+		return fmt.Errorf("PriorityLevelConfiguration/ark-pvc-create spec.type = %q, want Limited", got)
+	}
+	if prec, ok := nestedInt(fsDoc, "spec", "matchingPrecedence"); !ok || prec != 3 {
+		return fmt.Errorf("FlowSchema/ark-pvc-create matchingPrecedence = %d, want 3", prec)
+	}
+	if plcRef := nestedString(fsDoc, "spec", "priorityLevelConfiguration", "name"); plcRef != "ark-pvc-create" {
+		return fmt.Errorf("FlowSchema/ark-pvc-create priorityLevelConfiguration.name = %q, want ark-pvc-create", plcRef)
+	}
+	rules := nestedSlice(fsDoc, "spec", "rules")
+	if len(rules) != 1 {
+		return fmt.Errorf("FlowSchema/ark-pvc-create must have 1 rule, got %d", len(rules))
+	}
+	rule, ok := rules[0].(map[string]any)
+	if !ok {
+		return fmt.Errorf("FlowSchema/ark-pvc-create invalid rule")
+	}
+	subjects := sliceFromMap(rule, "subjects")
+	seenGroups := make(map[string]bool)
+	for _, raw := range subjects {
+		if sub, ok := raw.(map[string]any); ok && sub["kind"] == "Group" {
+			if gn := nestedString(sub, "group", "name"); gn != "" {
+				seenGroups[gn] = true
+			}
+		}
+	}
+	if !stringSetExact(seenGroups, "system:authenticated", "system:unauthenticated") {
+		return fmt.Errorf("FlowSchema/ark-pvc-create subjects must match system:authenticated and system:unauthenticated")
+	}
+	resRules := sliceFromMap(rule, "resourceRules")
+	if len(resRules) != 1 {
+		return fmt.Errorf("FlowSchema/ark-pvc-create must have 1 resourceRule, got %d", len(resRules))
+	}
+	rr, ok := resRules[0].(map[string]any)
+	if !ok {
+		return fmt.Errorf("FlowSchema/ark-pvc-create invalid resourceRule")
+	}
+	if !stringSetExact(stringSetFromSlice(sliceFromMap(rr, "verbs")), "create", "patch") ||
+		!stringSetExact(stringSetFromSlice(sliceFromMap(rr, "apiGroups")), "") ||
+		!stringSetExact(stringSetFromSlice(sliceFromMap(rr, "resources")), "persistentvolumeclaims") ||
+		!stringSetExact(stringSetFromSlice(sliceFromMap(rr, "namespaces")), "*") {
+		return fmt.Errorf("FlowSchema/ark-pvc-create must match verbs=[create,patch], apiGroups=[''], resources=[persistentvolumeclaims], namespaces=[*]")
+	}
+	if cs, hasCS := rr["clusterScope"].(bool); !hasCS || cs {
+		return fmt.Errorf("FlowSchema/ark-pvc-create resourceRule must set clusterScope=false")
+	}
+	return nil
+}
+
+func validateExactControlPlaneRole(
+	key string,
+	roleDoc map[string]any,
+	bindingDoc map[string]any,
+	want []rbacRuleExpectation,
+) error {
+	if roleDoc == nil || bindingDoc == nil {
+		return fmt.Errorf("missing Role or RoleBinding %s", key)
+	}
+	rules := nestedSlice(roleDoc, "rules")
+	if len(rules) != len(want) {
+		return fmt.Errorf("Role %s rule count = %d, want %d", key, len(rules), len(want))
+	}
+	matched := make([]bool, len(want))
+	for _, raw := range rules {
+		rule, ok := raw.(map[string]any)
+		if !ok {
+			return fmt.Errorf("Role %s contains non-object rule", key)
+		}
+		groups := stringSetFromSlice(sliceFromMap(rule, "apiGroups"))
+		resources := stringSetFromSlice(sliceFromMap(rule, "resources"))
+		names := stringSetFromSlice(sliceFromMap(rule, "resourceNames"))
+		verbs := stringSetFromSlice(sliceFromMap(rule, "verbs"))
+		found := false
+		for i, exp := range want {
+			if matched[i] {
+				continue
+			}
+			if stringSetExact(groups, exp.groups...) &&
+				stringSetExact(resources, exp.resources...) &&
+				stringSetExact(names, exp.names...) &&
+				stringSetExact(verbs, exp.verbs...) {
+				matched[i] = true
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("Role %s has unexpected rule %+v", key, rule)
+		}
+	}
+	_, roleName, _ := strings.Cut(key, "/")
+	return validateSingleControlPlaneRoleBinding(key, "Role", roleName, bindingDoc)
+}
+
+func controlPlaneImageHasDiskProbe(img string) bool {
+	if !isValidControlPlaneImage(img) {
+		return false
+	}
+	rest := strings.TrimPrefix(img, "ghcr.io/ark-cloud-repo/ark-control-plane")
+	if !strings.HasPrefix(rest, ":") {
+		return false
+	}
+	tagAndDigest := strings.TrimPrefix(rest, ":")
+	atIdx := strings.Index(tagAndDigest, "@")
+	if atIdx <= 0 {
+		return false
+	}
+	tag := strings.TrimPrefix(tagAndDigest[:atIdx], "v")
+	parts := strings.Split(tag, ".")
+	if len(parts) < 2 {
+		return false
+	}
+	major, err1 := strconv.Atoi(parts[0])
+	minorStr, _, _ := strings.Cut(parts[1], "-")
+	minor, err2 := strconv.Atoi(minorStr)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return major > 0 || (major == 0 && minor >= 4)
+}
+
+func validateDiskProbeDaemonSet(ds, arkCoreDeploy map[string]any) error {
+	var cpImg string
+	for _, raw := range nestedSlice(arkCoreDeploy, "spec", "template", "spec", "containers") {
+		if c, ok := raw.(map[string]any); ok && c["name"] == "ark-control-plane" {
+			cpImg, _ = c["image"].(string)
+			break
+		}
+	}
+	if ds == nil {
+		if controlPlaneImageHasDiskProbe(cpImg) {
+			return fmt.Errorf("missing DaemonSet/ark-system/ark-disk-probe for v0.4.0+ control-plane image %q", cpImg)
+		}
+		return nil
+	}
+	podSpec := nestedMap(ds, "spec", "template", "spec")
+	if sa := nestedString(podSpec, "serviceAccountName"); sa != "ark-disk-probe" {
+		return fmt.Errorf("DaemonSet/ark-disk-probe serviceAccountName = %q, want ark-disk-probe", sa)
+	}
+	if autoMount, hasAuto := nestedBool(podSpec, "automountServiceAccountToken"); !hasAuto || autoMount {
+		return fmt.Errorf("DaemonSet/ark-disk-probe must set automountServiceAccountToken=false")
+	}
+	if hostPID, hasHostPID := nestedBool(podSpec, "hostPID"); !hasHostPID || hostPID {
+		return fmt.Errorf("DaemonSet/ark-disk-probe must set hostPID=false")
+	}
+	if hostNet, hasHostNet := nestedBool(podSpec, "hostNetwork"); !hasHostNet || hostNet {
+		return fmt.Errorf("DaemonSet/ark-disk-probe must set hostNetwork=false")
+	}
+
+	var probeContainer map[string]any
+	for _, raw := range nestedSlice(podSpec, "containers") {
+		if c, ok := raw.(map[string]any); ok && c["name"] == "ark-disk-probe" {
+			probeContainer = c
+			break
+		}
+	}
+	if probeContainer == nil {
+		return fmt.Errorf("DaemonSet/ark-disk-probe missing container ark-disk-probe")
+	}
+	probeImg, _ := probeContainer["image"].(string)
+	if !controlPlaneImageHasDiskProbe(probeImg) {
+		return fmt.Errorf("DaemonSet/ark-disk-probe image %q must be a v0.4.0+ digest containing /ark-disk-probe", probeImg)
+	}
+	if probeImg != cpImg {
+		return fmt.Errorf("DaemonSet/ark-disk-probe image %q must match pinned ark-control-plane image %q", probeImg, cpImg)
+	}
+	if err := validateNonRoot65532ContainerSC(probeContainer, true); err != nil {
+		return fmt.Errorf("DaemonSet/ark-disk-probe %w", err)
+	}
+	mounts := mountMap(probeContainer)
+	wantMounts := map[string]string{
+		"ark-probe-token": "/var/run/secrets/ark-disk-probe",
+		"ark-probe-ca":    "/etc/ark/ca",
+		"host-sys":        "/host/sys",
+		"host-udev":       "/host/udev",
+		"host-dev-disk":   "/host/dev-disk",
+		"host-var":        "/host/var",
+	}
+	if len(mounts) != len(wantMounts) {
+		return fmt.Errorf("DaemonSet/ark-disk-probe must define strictly %d mounts, got %d", len(wantMounts), len(mounts))
+	}
+	for name, mp := range wantMounts {
+		info, ok := mounts[name]
+		if !ok || info.mountPath != mp || !info.readOnly {
+			return fmt.Errorf("DaemonSet/ark-disk-probe mount %s = %+v, want readOnly at %s", name, info, mp)
+		}
+	}
+
+	var hasProjectedToken, hasCAConfigMap bool
+	allowedHostPaths := map[string]string{
+		"host-sys":      "/sys",
+		"host-udev":     "/run/udev/data",
+		"host-dev-disk": "/dev/disk",
+		"host-var":      "/var",
+	}
+	for _, raw := range nestedSlice(podSpec, "volumes") {
+		v, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		vName, _ := v["name"].(string)
+		if _, hasSecret := v["secret"]; hasSecret {
+			return fmt.Errorf("DaemonSet/ark-disk-probe must never mount Secret volume %q", vName)
+		}
+		if hostPath := nestedString(v, "hostPath", "path"); hostPath != "" {
+			if allowedHostPaths[vName] != hostPath {
+				return fmt.Errorf("DaemonSet/ark-disk-probe forbidden hostPath %s=%q", vName, hostPath)
+			}
+		}
+		if vName == "ark-probe-token" {
+			for _, srcRaw := range nestedSlice(v, "projected", "sources") {
+				if src, ok := srcRaw.(map[string]any); ok {
+					if nestedString(src, "serviceAccountToken", "audience") == "ark-disk-probe" {
+						hasProjectedToken = true
+					}
+				}
+			}
+		}
+		if vName == "ark-probe-ca" && nestedString(v, "configMap", "name") == "ark-probe-ca" {
+			if opt, hasOpt := nestedBool(v, "configMap", "optional"); hasOpt && opt {
+				return fmt.Errorf("DaemonSet/ark-disk-probe ConfigMap/ark-probe-ca must not be optional")
+			}
+			hasCAConfigMap = true
+		}
+	}
+	if !hasProjectedToken || !hasCAConfigMap {
+		return fmt.Errorf("DaemonSet/ark-disk-probe must mount projected token (aud=ark-disk-probe) and ConfigMap/ark-probe-ca")
+	}
+	return nil
 }
