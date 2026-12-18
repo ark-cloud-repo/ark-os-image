@@ -2,6 +2,12 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: democratic-csi
+  labels:
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/audit: privileged
+    pod-security.kubernetes.io/warn: privileged
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
 ---
 apiVersion: source.toolkit.fluxcd.io/v1
 kind: HelmRepository
@@ -11,23 +17,3 @@ metadata:
 spec:
   interval: 24h
   url: https://democratic-csi.github.io/charts
----
-apiVersion: helm.toolkit.fluxcd.io/v2
-kind: HelmRelease
-metadata:
-  name: democratic-csi
-  namespace: democratic-csi
-spec:
-  interval: 24h
-  suspend: true
-  chart:
-    spec:
-      chart: democratic-csi
-      version: "0.15.x"
-      sourceRef:
-        kind: HelmRepository
-        name: democratic-csi
-        namespace: flux-system
-  values:
-    csiDriver:
-      name: "org.democratic-csi.iscsi"

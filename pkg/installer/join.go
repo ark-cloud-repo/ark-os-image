@@ -165,11 +165,73 @@ func FetchJoinMachineConfig(ctx context.Context, cfg InstallerConfig) ([]byte, e
 	}
 
 	ensureJoinKubeletValidSubnets(doc, cfg)
+	ensureJoinStorageHostConfig(doc)
 	out, err := yaml.Marshal(doc)
 	if err != nil {
 		return nil, fmt.Errorf("marshal join machine_config_yaml: %w", err)
 	}
 	return out, nil
+}
+
+func ensureJoinStorageHostConfig(doc map[string]any) {
+	machine := ensureMap(doc, "machine")
+	kernel := ensureMap(machine, "kernel")
+	var mods []any
+	seenMod := make(map[string]bool)
+	switch existing := kernel["modules"].(type) {
+	case []any:
+		for _, item := range existing {
+			if m, ok := item.(map[string]any); ok {
+				if name, _ := m["name"].(string); strings.TrimSpace(name) != "" {
+					seenMod[name] = true
+				}
+			}
+			mods = append(mods, item)
+		}
+	case []map[string]any:
+		for _, m := range existing {
+			if name, _ := m["name"].(string); strings.TrimSpace(name) != "" {
+				seenMod[name] = true
+			}
+			mods = append(mods, m)
+		}
+	}
+	for _, reqMod := range []string{"iscsi_tcp", "configfs"} {
+		if !seenMod[reqMod] {
+			mods = append(mods, map[string]any{"name": reqMod})
+			seenMod[reqMod] = true
+		}
+	}
+	kernel["modules"] = mods
+
+	kubelet := ensureMap(machine, "kubelet")
+	var mounts []any
+	seenMount := make(map[string]bool)
+	switch existing := kubelet["extraMounts"].(type) {
+	case []any:
+		for _, item := range existing {
+			if m, ok := item.(map[string]any); ok {
+				if dst, _ := m["destination"].(string); strings.TrimSpace(dst) != "" {
+					seenMount[dst] = true
+				}
+			}
+			mounts = append(mounts, item)
+		}
+	case []map[string]any:
+		for _, m := range existing {
+			if dst, _ := m["destination"].(string); strings.TrimSpace(dst) != "" {
+				seenMount[dst] = true
+			}
+			mounts = append(mounts, m)
+		}
+	}
+	for _, reqMount := range []string{"/var/lib/longhorn", "/var/mnt"} {
+		if !seenMount[reqMount] {
+			mounts = append(mounts, bindMount(reqMount))
+			seenMount[reqMount] = true
+		}
+	}
+	kubelet["extraMounts"] = mounts
 }
 
 func ensureJoinKubeletValidSubnets(doc map[string]any, cfg InstallerConfig) {

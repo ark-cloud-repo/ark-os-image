@@ -25,6 +25,8 @@ machine:
       - name: vhost_net
       - name: kvm
       - name: nbd
+      - name: iscsi_tcp
+      - name: configfs
   kubelet:
     nodeIP:
       validSubnets:
@@ -63,6 +65,20 @@ machine:
       - destination: /etc/cni/net.d
         type: bind
         source: /etc/cni/net.d
+        options:
+          - bind
+          - rshared
+          - rw
+      - destination: /var/lib/longhorn
+        type: bind
+        source: /var/lib/longhorn
+        options:
+          - bind
+          - rshared
+          - rw
+      - destination: /var/mnt
+        type: bind
+        source: /var/mnt
         options:
           - bind
           - rshared

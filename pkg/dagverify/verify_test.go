@@ -760,8 +760,8 @@ func TestV032FluxWebhookReceiverAndRBACContracts(t *testing.T) {
 		}
 		mutated := strings.Replace(
 			string(raw),
-			`    resourceNames: ["ark-tenants"]`,
-			`    resourceNames: ["ark-tenants", "ark-static-infra"]`,
+			`    resourceNames: ["ark-tenants", "ark-storage-infra", "ark-storage-clusters"]`,
+			`    resourceNames: ["ark-tenants", "ark-storage-infra", "ark-storage-clusters", "ark-static-infra"]`,
 			1,
 		)
 		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
@@ -967,6 +967,129 @@ func TestPhase6ArkImagesRBACAndNetworkPolicyContracts(t *testing.T) {
 		}
 		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
 			t.Fatal("expected ValidateBootstrapDAG failure when ark-cloudinit-secret-manager is bound via ClusterRoleBinding")
+		}
+	})
+}
+
+func TestPhase6Day2StorageInfraAndDiskProbeContracts(t *testing.T) {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd: %v", err)
+	}
+	realRoot, err := FindRepoRoot(wd)
+	if err != nil {
+		t.Fatalf("FindRepoRoot: %v", err)
+	}
+
+	cloneRepo := func(t *testing.T) string {
+		t.Helper()
+		tmpRoot := t.TempDir()
+		for _, sub := range []string{"bootstrap", "state-template", "talos", "imager"} {
+			if err := copyDirTree(filepath.Join(realRoot, sub), filepath.Join(tmpRoot, sub)); err != nil {
+				t.Fatalf("copy %s: %v", sub, err)
+			}
+		}
+		return tmpRoot
+	}
+
+	t.Run("rejects standby HelmRelease placed back in stage-1-csi-git", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-1-csi-git", "adapters", "csi-driver-nfs", "csi-driver-nfs.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := string(raw) + "\n---\napiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: csi-driver-nfs\n  namespace: csi-nfs\nspec:\n  interval: 24h\n  suspend: true\n"
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when standby HelmRelease returns to stage-1-csi-git")
+		}
+	})
+
+	t.Run("rejects dropping ssa IfNotPresent on StorageClass local-path", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-1-csi-git", "adapters", "local-path", "local-path.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := strings.Replace(string(raw), "    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent\n", "", 1)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when ssa: IfNotPresent is missing")
+		}
+	})
+
+	t.Run("rejects FlowSchema ark-pvc-create missing patch verb", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-3-ark-core", "ark-core.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := strings.Replace(string(raw), `        - verbs: ["create", "patch"]`, `        - verbs: ["create"]`, 1)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when FlowSchema/ark-pvc-create omits patch verb")
+		}
+	})
+
+	t.Run("rejects RoleBinding granting RBAC to ark-disk-probe", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-3-ark-core", "ark-core.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := string(raw) + "\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: bad-probe-rb\n  namespace: ark-system\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: Role\n  name: ark-probe-pod-verifier\nsubjects:\n  - kind: ServiceAccount\n    name: ark-disk-probe\n    namespace: ark-system\n"
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when RoleBinding targets ark-disk-probe")
+		}
+	})
+
+	t.Run("rejects raw /dev hostPath on DaemonSet ark-disk-probe", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-3-ark-core", "ark-core.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := strings.Replace(string(raw), "        - name: host-dev-disk\n          hostPath:\n            path: /dev/disk", "        - name: host-dev-disk\n          hostPath:\n            path: /dev", 1)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when DaemonSet/ark-disk-probe mounts /dev")
+		}
+	})
+
+	t.Run("rejects enabling kubernetesTalosAPIAccess on talos worker config", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "talos", "worker.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := strings.Replace(
+			string(raw),
+			"    hostDNS:\n      enabled: true\n      forwardKubeDNSToHost: true",
+			"    hostDNS:\n      enabled: true\n      forwardKubeDNSToHost: true\n    kubernetesTalosAPIAccess:\n      enabled: true",
+			1,
+		)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateTalosConfigs(tmpRoot); err == nil {
+			t.Fatal("expected ValidateTalosConfigs failure when worker.yaml enables kubernetesTalosAPIAccess")
 		}
 	})
 }
