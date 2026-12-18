@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -379,6 +380,7 @@ func ValidateBootstrapDAG(repoRoot string) error {
 	var localPathNS map[string]any
 	var localPathSC map[string]any
 	var localPathCM map[string]any
+	var probeCAConfigMap map[string]any
 	var arkCoreDeploy map[string]any
 	var webConsoleDeploy map[string]any
 	var diskProbeDS map[string]any
@@ -434,6 +436,8 @@ func ValidateBootstrapDAG(repoRoot string) error {
 				localPathSC = doc
 			case kind == "ConfigMap" && ns == "local-path-storage" && name == "local-path-config":
 				localPathCM = doc
+			case kind == "ConfigMap" && ns == "ark-system" && name == "ark-probe-ca":
+				probeCAConfigMap = doc
 			case kind == "ServiceAccount":
 				serviceAccounts[kustomizationKey(ns, name)] = doc
 			case kind == "Deployment" && name == "ark-control-plane":
@@ -592,6 +596,7 @@ func ValidateBootstrapDAG(repoRoot string) error {
 		namespacedRoles,
 		namespacedRoleBindings,
 		serviceAccounts,
+		probeCAConfigMap,
 		diskProbeDS,
 		arkCoreDeploy,
 	); err != nil {
@@ -1889,6 +1894,7 @@ func validateDay2StorageCoreContracts(
 	roles map[string]map[string]any,
 	bindings map[string]map[string]any,
 	serviceAccounts map[string]map[string]any,
+	probeCAConfigMap map[string]any,
 	diskProbeDS map[string]any,
 	arkCoreDeploy map[string]any,
 ) error {
@@ -1938,7 +1944,7 @@ func validateDay2StorageCoreContracts(
 			{groups: []string{""}, resources: []string{"pods"}, verbs: []string{"get", "list", "watch"}},
 		},
 		"ark-system/ark-probe-ca-sync": {
-			{groups: []string{""}, resources: []string{"configmaps"}, names: []string{"ark-probe-ca"}, verbs: []string{"get", "create", "update", "patch"}},
+			{groups: []string{""}, resources: []string{"configmaps"}, names: []string{"ark-probe-ca"}, verbs: []string{"get", "update", "patch"}},
 		},
 		"democratic-csi/ark-democratic-csi-secrets": {
 			{groups: []string{""}, resources: []string{"secrets"}, verbs: []string{"get", "create", "update", "patch", "delete"}},
@@ -1976,6 +1982,15 @@ func validateDay2StorageCoreContracts(
 	}
 	if autoMount, hasAuto := nestedBool(probeSA, "automountServiceAccountToken"); !hasAuto || autoMount {
 		return fmt.Errorf("ServiceAccount/ark-system/ark-disk-probe must set automountServiceAccountToken=false")
+	}
+	if probeCAConfigMap == nil {
+		return fmt.Errorf("missing ConfigMap/ark-system/ark-probe-ca")
+	}
+	if ssa := nestedString(probeCAConfigMap, "metadata", "annotations", "kustomize.toolkit.fluxcd.io/ssa"); ssa != "IfNotPresent" {
+		return fmt.Errorf("ConfigMap/ark-system/ark-probe-ca ssa = %q, want IfNotPresent", ssa)
+	}
+	if prune := nestedString(probeCAConfigMap, "metadata", "annotations", "kustomize.toolkit.fluxcd.io/prune"); prune != "disabled" {
+		return fmt.Errorf("ConfigMap/ark-system/ark-probe-ca prune = %q, want disabled", prune)
 	}
 	return validateDiskProbeDaemonSet(diskProbeDS, arkCoreDeploy)
 }
@@ -2078,9 +2093,46 @@ func validateExactControlPlaneRole(
 	return validateSingleControlPlaneRoleBinding(key, "Role", roleName, bindingDoc)
 }
 
+func controlPlaneImageHasDiskProbe(img string) bool {
+	if !isValidControlPlaneImage(img) {
+		return false
+	}
+	rest := strings.TrimPrefix(img, "ghcr.io/ark-cloud-repo/ark-control-plane")
+	if !strings.HasPrefix(rest, ":") {
+		return false
+	}
+	tagAndDigest := strings.TrimPrefix(rest, ":")
+	atIdx := strings.Index(tagAndDigest, "@")
+	if atIdx <= 0 {
+		return false
+	}
+	tag := strings.TrimPrefix(tagAndDigest[:atIdx], "v")
+	parts := strings.Split(tag, ".")
+	if len(parts) < 2 {
+		return false
+	}
+	major, err1 := strconv.Atoi(parts[0])
+	minorStr, _, _ := strings.Cut(parts[1], "-")
+	minor, err2 := strconv.Atoi(minorStr)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return major > 0 || (major == 0 && minor >= 4)
+}
+
 func validateDiskProbeDaemonSet(ds, arkCoreDeploy map[string]any) error {
+	var cpImg string
+	for _, raw := range nestedSlice(arkCoreDeploy, "spec", "template", "spec", "containers") {
+		if c, ok := raw.(map[string]any); ok && c["name"] == "ark-control-plane" {
+			cpImg, _ = c["image"].(string)
+			break
+		}
+	}
 	if ds == nil {
-		return fmt.Errorf("missing DaemonSet/ark-system/ark-disk-probe")
+		if controlPlaneImageHasDiskProbe(cpImg) {
+			return fmt.Errorf("missing DaemonSet/ark-system/ark-disk-probe for v0.4.0+ control-plane image %q", cpImg)
+		}
+		return nil
 	}
 	podSpec := nestedMap(ds, "spec", "template", "spec")
 	if sa := nestedString(podSpec, "serviceAccountName"); sa != "ark-disk-probe" {
@@ -2096,13 +2148,6 @@ func validateDiskProbeDaemonSet(ds, arkCoreDeploy map[string]any) error {
 		return fmt.Errorf("DaemonSet/ark-disk-probe must set hostNetwork=false")
 	}
 
-	var cpImg string
-	for _, raw := range nestedSlice(arkCoreDeploy, "spec", "template", "spec", "containers") {
-		if c, ok := raw.(map[string]any); ok && c["name"] == "ark-control-plane" {
-			cpImg, _ = c["image"].(string)
-			break
-		}
-	}
 	var probeContainer map[string]any
 	for _, raw := range nestedSlice(podSpec, "containers") {
 		if c, ok := raw.(map[string]any); ok && c["name"] == "ark-disk-probe" {
@@ -2114,7 +2159,10 @@ func validateDiskProbeDaemonSet(ds, arkCoreDeploy map[string]any) error {
 		return fmt.Errorf("DaemonSet/ark-disk-probe missing container ark-disk-probe")
 	}
 	probeImg, _ := probeContainer["image"].(string)
-	if !isValidControlPlaneImage(probeImg) || probeImg != cpImg {
+	if !controlPlaneImageHasDiskProbe(probeImg) {
+		return fmt.Errorf("DaemonSet/ark-disk-probe image %q must be a v0.4.0+ digest containing /ark-disk-probe", probeImg)
+	}
+	if probeImg != cpImg {
 		return fmt.Errorf("DaemonSet/ark-disk-probe image %q must match pinned ark-control-plane image %q", probeImg, cpImg)
 	}
 	if err := validateNonRoot65532ContainerSC(probeContainer, true); err != nil {
@@ -2170,6 +2218,9 @@ func validateDiskProbeDaemonSet(ds, arkCoreDeploy map[string]any) error {
 			}
 		}
 		if vName == "ark-probe-ca" && nestedString(v, "configMap", "name") == "ark-probe-ca" {
+			if opt, hasOpt := nestedBool(v, "configMap", "optional"); hasOpt && opt {
+				return fmt.Errorf("DaemonSet/ark-disk-probe ConfigMap/ark-probe-ca must not be optional")
+			}
 			hasCAConfigMap = true
 		}
 	}

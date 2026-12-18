@@ -508,7 +508,7 @@ rules:
   - apiGroups: [""]
     resources: ["configmaps"]
     resourceNames: ["ark-probe-ca"]
-    verbs: ["get", "create", "update", "patch"]
+    verbs: ["get", "update", "patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -680,104 +680,14 @@ metadata:
   namespace: ark-system
 automountServiceAccountToken: false
 ---
-apiVersion: apps/v1
-kind: DaemonSet
+apiVersion: v1
+kind: ConfigMap
 metadata:
-  name: ark-disk-probe
+  name: ark-probe-ca
   namespace: ark-system
   labels:
-    app: ark-disk-probe
-spec:
-  selector:
-    matchLabels:
-      app: ark-disk-probe
-  template:
-    metadata:
-      labels:
-        app: ark-disk-probe
-    spec:
-      serviceAccountName: ark-disk-probe
-      automountServiceAccountToken: false
-      hostPID: false
-      hostNetwork: false
-      tolerations:
-        - key: node-role.kubernetes.io/control-plane
-          operator: Exists
-          effect: NoSchedule
-      containers:
-        - name: ark-disk-probe
-          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.2@sha256:4217278e4eebc6577174f8740bfa8e31630b317663ee10e1ad13b0747b682f0a
-          command: ["/ark-disk-probe"]
-          securityContext:
-            runAsNonRoot: true
-            runAsUser: 65532
-            runAsGroup: 65532
-            readOnlyRootFilesystem: true
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: ["ALL"]
-          args:
-            - --control-plane-url=https://ark-control-plane.ark-system.svc.cluster.local:8443
-            - --token-file=/var/run/secrets/ark-disk-probe/token
-            - --ca-file=/etc/ark/ca/ca.crt
-            - --listen-addr=:8444
-            - --host-root=/host
-          env:
-            - name: ARK_NODE_NAME
-              valueFrom:
-                fieldRef:
-                  fieldPath: spec.nodeName
-          ports:
-            - containerPort: 8444
-              name: https
-          resources:
-            requests:
-              cpu: 10m
-              memory: 16Mi
-            limits:
-              cpu: 100m
-              memory: 32Mi
-          volumeMounts:
-            - name: ark-probe-token
-              mountPath: /var/run/secrets/ark-disk-probe
-              readOnly: true
-            - name: ark-probe-ca
-              mountPath: /etc/ark/ca
-              readOnly: true
-            - name: host-sys
-              mountPath: /host/sys
-              readOnly: true
-            - name: host-udev
-              mountPath: /host/udev
-              readOnly: true
-            - name: host-dev-disk
-              mountPath: /host/dev-disk
-              readOnly: true
-            - name: host-var
-              mountPath: /host/var
-              readOnly: true
-              mountPropagation: HostToContainer
-      volumes:
-        - name: ark-probe-token
-          projected:
-            sources:
-              - serviceAccountToken:
-                  audience: ark-disk-probe
-                  expirationSeconds: 3600
-                  path: token
-        - name: ark-probe-ca
-          configMap:
-            name: ark-probe-ca
-            optional: true
-        - name: host-sys
-          hostPath:
-            path: /sys
-        - name: host-udev
-          hostPath:
-            path: /run/udev/data
-        - name: host-dev-disk
-          hostPath:
-            path: /dev/disk
-        - name: host-var
-          hostPath:
-            path: /var
+    ark.cloudos.io/managed: "true"
+  annotations:
+    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
+    kustomize.toolkit.fluxcd.io/prune: disabled
+data: {}

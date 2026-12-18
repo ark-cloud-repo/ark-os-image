@@ -1056,19 +1056,175 @@ func TestPhase6Day2StorageInfraAndDiskProbeContracts(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects raw /dev hostPath on DaemonSet ark-disk-probe", func(t *testing.T) {
+	t.Run("rejects create verb on resourceNames-scoped ark-probe-ca-sync Role", func(t *testing.T) {
 		tmpRoot := cloneRepo(t)
 		target := filepath.Join(tmpRoot, "bootstrap", "stage-3-ark-core", "ark-core.yaml")
 		raw, err := os.ReadFile(target)
 		if err != nil {
 			t.Fatalf("ReadFile: %v", err)
 		}
-		mutated := strings.Replace(string(raw), "        - name: host-dev-disk\n          hostPath:\n            path: /dev/disk", "        - name: host-dev-disk\n          hostPath:\n            path: /dev", 1)
+		mutated := strings.Replace(
+			string(raw),
+			"    resourceNames: [\"ark-probe-ca\"]\n    verbs: [\"get\", \"update\", \"patch\"]",
+			"    resourceNames: [\"ark-probe-ca\"]\n    verbs: [\"get\", \"create\", \"update\", \"patch\"]",
+			1,
+		)
 		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
 			t.Fatalf("WriteFile: %v", err)
 		}
 		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
-			t.Fatal("expected ValidateBootstrapDAG failure when DaemonSet/ark-disk-probe mounts /dev")
+			t.Fatal("expected ValidateBootstrapDAG failure when ark-probe-ca-sync adds create verb")
+		}
+	})
+
+	t.Run("rejects missing or non-Idempotent ConfigMap ark-probe-ca", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-3-ark-core", "ark-core.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := strings.Replace(string(raw), "  name: ark-probe-ca\n  namespace: ark-system", "  name: ark-probe-ca-renamed\n  namespace: ark-system", 1)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when ConfigMap/ark-probe-ca is missing")
+		}
+	})
+
+	t.Run("rejects DaemonSet ark-disk-probe running pre-v0.4.0 image", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-3-ark-core", "ark-core.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		v032DS := "\n---\napiVersion: apps/v1\nkind: DaemonSet\nmetadata:\n  name: ark-disk-probe\n  namespace: ark-system\nspec:\n  selector:\n    matchLabels:\n      app: ark-disk-probe\n  template:\n    metadata:\n      labels:\n        app: ark-disk-probe\n    spec:\n      serviceAccountName: ark-disk-probe\n      automountServiceAccountToken: false\n      hostPID: false\n      hostNetwork: false\n      containers:\n        - name: ark-disk-probe\n          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.2@sha256:4217278e4eebc6577174f8740bfa8e31630b317663ee10e1ad13b0747b682f0a\n"
+		if err := os.WriteFile(target, []byte(string(raw)+v032DS), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when DaemonSet/ark-disk-probe uses pre-v0.4.0 image")
+		}
+	})
+
+	t.Run("enforces v0.4.0 DaemonSet presence, required CA mount, and no raw /dev", func(t *testing.T) {
+		v040Digest := "ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.0@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+		v032Digest := "ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.2@sha256:4217278e4eebc6577174f8740bfa8e31630b317663ee10e1ad13b0747b682f0a"
+		dsTemplate := `
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: ark-disk-probe
+  namespace: ark-system
+spec:
+  selector:
+    matchLabels:
+      app: ark-disk-probe
+  template:
+    metadata:
+      labels:
+        app: ark-disk-probe
+    spec:
+      serviceAccountName: ark-disk-probe
+      automountServiceAccountToken: false
+      hostPID: false
+      hostNetwork: false
+      containers:
+        - name: ark-disk-probe
+          image: ` + v040Digest + `
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: ark-probe-token
+              mountPath: /var/run/secrets/ark-disk-probe
+              readOnly: true
+            - name: ark-probe-ca
+              mountPath: /etc/ark/ca
+              readOnly: true
+            - name: host-sys
+              mountPath: /host/sys
+              readOnly: true
+            - name: host-udev
+              mountPath: /host/udev
+              readOnly: true
+            - name: host-dev-disk
+              mountPath: /host/dev-disk
+              readOnly: true
+            - name: host-var
+              mountPath: /host/var
+              readOnly: true
+      volumes:
+        - name: ark-probe-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: ark-disk-probe
+        - name: ark-probe-ca
+          configMap:
+            name: ark-probe-ca
+        - name: host-sys
+          hostPath:
+            path: /sys
+        - name: host-udev
+          hostPath:
+            path: /run/udev/data
+        - name: host-dev-disk
+          hostPath:
+            path: /dev/disk
+        - name: host-var
+          hostPath:
+            path: /var
+`
+		tmpValid := cloneRepo(t)
+		targetValid := filepath.Join(tmpValid, "bootstrap", "stage-3-ark-core", "ark-core.yaml")
+		baseRaw, err := os.ReadFile(targetValid)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		v040Deploy := strings.ReplaceAll(string(baseRaw), v032Digest, v040Digest)
+		if err := os.WriteFile(targetValid, []byte(v040Deploy+dsTemplate), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpValid); err != nil {
+			t.Fatalf("expected valid v0.4.0 DaemonSet to pass, got %v", err)
+		}
+
+		tmpMissingDS := cloneRepo(t)
+		targetMissing := filepath.Join(tmpMissingDS, "bootstrap", "stage-3-ark-core", "ark-core.yaml")
+		if err := os.WriteFile(targetMissing, []byte(v040Deploy), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpMissingDS); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when v0.4.0 Deployment omits DaemonSet/ark-disk-probe")
+		}
+
+		tmpOptionalCA := cloneRepo(t)
+		targetOptional := filepath.Join(tmpOptionalCA, "bootstrap", "stage-3-ark-core", "ark-core.yaml")
+		optMutated := strings.Replace(v040Deploy+dsTemplate, "name: ark-probe-ca\n        - name: host-sys", "name: ark-probe-ca\n            optional: true\n        - name: host-sys", 1)
+		if err := os.WriteFile(targetOptional, []byte(optMutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpOptionalCA); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when v0.4.0 DaemonSet marks ark-probe-ca optional")
+		}
+
+		tmpRawDev := cloneRepo(t)
+		targetRawDev := filepath.Join(tmpRawDev, "bootstrap", "stage-3-ark-core", "ark-core.yaml")
+		rawDevMutated := strings.Replace(v040Deploy+dsTemplate, "path: /dev/disk", "path: /dev", 1)
+		if err := os.WriteFile(targetRawDev, []byte(rawDevMutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRawDev); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when v0.4.0 DaemonSet mounts raw /dev")
 		}
 	})
 
