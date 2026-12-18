@@ -96,6 +96,19 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: ark-cdi-importer-deny-egress
+  namespace: ark-images
+spec:
+  podSelector:
+    matchLabels:
+      cdi.kubevirt.io: importer
+  policyTypes:
+    - Egress
+  egress: []
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ark-cdi-importer-deny-egress
   namespace: cdi
 spec:
   podSelector:
@@ -104,3 +117,26 @@ spec:
   policyTypes:
     - Egress
   egress: []
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ark-cloudinit-secret-manager
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ark-cloudinit-secret-manager
+  namespace: default
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ark-cloudinit-secret-manager
+subjects:
+  - kind: ServiceAccount
+    name: ark-control-plane
+    namespace: ark-system

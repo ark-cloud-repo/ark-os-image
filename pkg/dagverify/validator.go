@@ -1320,7 +1320,7 @@ func validateArkImagesManifest(repoRoot string) error {
 		return err
 	}
 
-	var nsDoc, clonerRole, cloneBinding, mgrRole, mgrBinding, caRole, caBinding, netPol map[string]any
+	var nsDoc, clonerRole, cloneBinding, mgrRole, mgrBinding, caRole, caBinding, arkImagesNetPol, cdiNetPol, cloudInitRole, cloudInitDefaultBinding map[string]any
 	for _, doc := range docs {
 		kind, _ := doc["kind"].(string)
 		name := nestedString(doc, "metadata", "name")
@@ -1340,8 +1340,16 @@ func validateArkImagesManifest(repoRoot string) error {
 			caRole = doc
 		case kind == "RoleBinding" && ns == "cdi" && name == "ark-cdi-ca-reader":
 			caBinding = doc
+		case kind == "NetworkPolicy" && ns == "ark-images" && name == "ark-cdi-importer-deny-egress":
+			arkImagesNetPol = doc
 		case kind == "NetworkPolicy" && ns == "cdi" && name == "ark-cdi-importer-deny-egress":
-			netPol = doc
+			cdiNetPol = doc
+		case kind == "ClusterRole" && name == "ark-cloudinit-secret-manager":
+			cloudInitRole = doc
+		case kind == "RoleBinding" && ns == "default" && name == "ark-cloudinit-secret-manager":
+			cloudInitDefaultBinding = doc
+		case kind == "ClusterRoleBinding" && nestedString(doc, "roleRef", "name") == "ark-cloudinit-secret-manager":
+			return fmt.Errorf("ClusterRole/ark-cloudinit-secret-manager must never be bound cluster-wide via ClusterRoleBinding %q", name)
 		}
 	}
 
@@ -1411,7 +1419,13 @@ func validateArkImagesManifest(repoRoot string) error {
 	if err := validateCdiCAReaderRBAC(caRole, caBinding); err != nil {
 		return err
 	}
-	if err := validateCdiImporterDenyEgress(netPol); err != nil {
+	if err := validateCdiImporterDenyEgress("ark-images/ark-cdi-importer-deny-egress", arkImagesNetPol); err != nil {
+		return err
+	}
+	if err := validateCdiImporterDenyEgress("cdi/ark-cdi-importer-deny-egress", cdiNetPol); err != nil {
+		return err
+	}
+	if err := validateCloudInitSecretManagerRBAC(cloudInitRole, cloudInitDefaultBinding); err != nil {
 		return err
 	}
 	return nil
@@ -1483,21 +1497,46 @@ func validateSingleControlPlaneRoleBinding(label, roleKind, roleName string, bin
 	return nil
 }
 
-func validateCdiImporterDenyEgress(netPol map[string]any) error {
+func validateCdiImporterDenyEgress(label string, netPol map[string]any) error {
 	if netPol == nil {
-		return fmt.Errorf("ark-images.yaml missing NetworkPolicy cdi/ark-cdi-importer-deny-egress")
+		return fmt.Errorf("ark-images.yaml missing NetworkPolicy %s", label)
 	}
-	if got := nestedString(netPol, "spec", "podSelector", "matchLabels", "cdi.kubevirt.io"); got != "importer" {
-		return fmt.Errorf("NetworkPolicy cdi/ark-cdi-importer-deny-egress podSelector.matchLabels[cdi.kubevirt.io] = %q, want importer", got)
+	podSelector := nestedMap(netPol, "spec", "podSelector")
+	if len(podSelector) != 1 {
+		return fmt.Errorf("NetworkPolicy %s spec.podSelector must contain only matchLabels", label)
+	}
+	matchLabels, ok := podSelector["matchLabels"].(map[string]any)
+	if !ok || len(matchLabels) != 1 || matchLabels["cdi.kubevirt.io"] != "importer" {
+		return fmt.Errorf("NetworkPolicy %s podSelector.matchLabels must strictly match {cdi.kubevirt.io: importer}", label)
 	}
 	if !stringSetExact(stringSetFromSlice(nestedSlice(netPol, "spec", "policyTypes")), "Egress") {
-		return fmt.Errorf("NetworkPolicy cdi/ark-cdi-importer-deny-egress policyTypes must be [Egress]")
+		return fmt.Errorf("NetworkPolicy %s policyTypes must be [Egress]", label)
 	}
 	egressSlice := nestedSlice(netPol, "spec", "egress")
 	if len(egressSlice) != 0 {
-		return fmt.Errorf("NetworkPolicy cdi/ark-cdi-importer-deny-egress must have empty egress rules, got %d", len(egressSlice))
+		return fmt.Errorf("NetworkPolicy %s must have empty egress rules, got %d", label, len(egressSlice))
 	}
 	return nil
+}
+
+func validateCloudInitSecretManagerRBAC(roleDoc, bindingDoc map[string]any) error {
+	if roleDoc == nil || bindingDoc == nil {
+		return fmt.Errorf("ark-images.yaml missing ClusterRole/ark-cloudinit-secret-manager or RoleBinding default/ark-cloudinit-secret-manager")
+	}
+	rules := nestedSlice(roleDoc, "rules")
+	if len(rules) != 1 {
+		return fmt.Errorf("ClusterRole/ark-cloudinit-secret-manager must have 1 rule, got %d", len(rules))
+	}
+	rule, ok := rules[0].(map[string]any)
+	if !ok {
+		return fmt.Errorf("ClusterRole/ark-cloudinit-secret-manager invalid rule")
+	}
+	if !stringSetExact(stringSetFromSlice(sliceFromMap(rule, "apiGroups")), "") ||
+		!stringSetExact(stringSetFromSlice(sliceFromMap(rule, "resources")), "secrets") ||
+		!stringSetExact(stringSetFromSlice(sliceFromMap(rule, "verbs")), "get", "list", "create", "delete") {
+		return fmt.Errorf("ClusterRole/ark-cloudinit-secret-manager must allow core secrets get/list/create/delete only")
+	}
+	return validateSingleControlPlaneRoleBinding("default/ark-cloudinit-secret-manager", "ClusterRole", "ark-cloudinit-secret-manager", bindingDoc)
 }
 
 func sliceFromMap(m map[string]any, key string) []any {
