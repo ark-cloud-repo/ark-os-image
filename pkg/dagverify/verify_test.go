@@ -788,3 +788,185 @@ func TestV032FluxWebhookReceiverAndRBACContracts(t *testing.T) {
 		}
 	})
 }
+
+func TestPhase6ArkImagesRBACAndNetworkPolicyContracts(t *testing.T) {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd: %v", err)
+	}
+	realRoot, err := FindRepoRoot(wd)
+	if err != nil {
+		t.Fatalf("FindRepoRoot: %v", err)
+	}
+
+	cloneRepo := func(t *testing.T) string {
+		t.Helper()
+		tmpRoot := t.TempDir()
+		if err := copyDirTree(filepath.Join(realRoot, "bootstrap"), filepath.Join(tmpRoot, "bootstrap")); err != nil {
+			t.Fatalf("copy bootstrap: %v", err)
+		}
+		if err := copyDirTree(filepath.Join(realRoot, "state-template"), filepath.Join(tmpRoot, "state-template")); err != nil {
+			t.Fatalf("copy state-template: %v", err)
+		}
+		return tmpRoot
+	}
+
+	t.Run("rejects Group system:authenticated in allow-tenant-clones", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-2-kubevirt", "ark-images.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := strings.Replace(
+			string(raw),
+			"  - kind: ServiceAccount\n    name: ark-control-plane\n    namespace: ark-system",
+			"  - kind: Group\n    name: system:authenticated\n    apiGroup: rbac.authorization.k8s.io",
+			1,
+		)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when allow-tenant-clones binds Group")
+		}
+	})
+
+	t.Run("rejects extra tenant ServiceAccount in allow-tenant-clones", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-2-kubevirt", "ark-images.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := strings.Replace(
+			string(raw),
+			"  - kind: ServiceAccount\n    name: ark-control-plane\n    namespace: ark-system",
+			"  - kind: ServiceAccount\n    name: ark-control-plane\n    namespace: ark-system\n  - kind: ServiceAccount\n    name: default\n    namespace: prod-core",
+			1,
+		)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when extra tenant SA is added")
+		}
+	})
+
+	t.Run("rejects extra verb on ark-cdi-image-cloner", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-2-kubevirt", "ark-images.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := strings.Replace(string(raw), `verbs: ["create"]`, `verbs: ["create", "get"]`, 1)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when cloner ClusterRole grants get verb")
+		}
+	})
+
+	t.Run("rejects dropping resourceNames on ark-cdi-ca-reader", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-2-kubevirt", "ark-images.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := strings.Replace(string(raw), "    resourceNames: [\"cdi-uploadproxy-signer-bundle\"]\n", "", 1)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when ark-cdi-ca-reader drops resourceNames")
+		}
+	})
+
+	t.Run("rejects opening egress on ark-images ark-cdi-importer-deny-egress", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-2-kubevirt", "ark-images.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := strings.Replace(string(raw), "  egress: []", "  egress:\n    - {}", 1)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when ark-images NetworkPolicy opens egress")
+		}
+	})
+
+	t.Run("rejects dropping ark-images NetworkPolicy leaving only cdi", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-2-kubevirt", "ark-images.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := strings.Replace(string(raw), "  name: ark-cdi-importer-deny-egress\n  namespace: ark-images", "  name: ark-cdi-importer-deny-egress-other\n  namespace: ark-images", 1)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when ark-images NetworkPolicy is missing")
+		}
+	})
+
+	t.Run("rejects extra matchLabels key on ark-images NetworkPolicy", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-2-kubevirt", "ark-images.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := strings.Replace(string(raw), "    matchLabels:\n      cdi.kubevirt.io: importer", "    matchLabels:\n      cdi.kubevirt.io: importer\n      extra-gate: never-present", 1)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when extra matchLabels key excludes importer pods")
+		}
+	})
+
+	t.Run("rejects matchExpressions on ark-images NetworkPolicy", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-2-kubevirt", "ark-images.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := strings.Replace(
+			string(raw),
+			"    matchLabels:\n      cdi.kubevirt.io: importer",
+			"    matchLabels:\n      cdi.kubevirt.io: importer\n    matchExpressions:\n      - key: exclude\n        operator: Exists",
+			1,
+		)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when matchExpressions is added to NetworkPolicy")
+		}
+	})
+
+	t.Run("rejects ClusterRoleBinding on ark-cloudinit-secret-manager", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-2-kubevirt", "ark-images.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := string(raw) + "\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: bad-cloudinit-crb\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: ark-cloudinit-secret-manager\nsubjects:\n  - kind: ServiceAccount\n    name: ark-control-plane\n    namespace: ark-system\n"
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when ark-cloudinit-secret-manager is bound via ClusterRoleBinding")
+		}
+	})
+}

@@ -3,3 +3,4 @@ kind: Kustomization
 resources:
   - kubevirt.yaml
   - cdi.yaml
+  - ark-images.yaml

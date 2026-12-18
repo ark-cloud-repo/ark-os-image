@@ -503,6 +503,9 @@ func ValidateBootstrapDAG(repoRoot string) error {
 	if err := validateFluxKustomizationReaderRBAC(fluxRoles["ark-flux-kustomization-reader"], fluxRoleBindings["ark-flux-kustomization-reader"]); err != nil {
 		return err
 	}
+	if err := validateArkImagesManifest(repoRoot); err != nil {
+		return err
+	}
 
 	stateRepo, ok := gitRepos["ark-state-git"]
 	if !ok {
@@ -1298,6 +1301,242 @@ func validateFluxKustomizationReaderRBAC(roleDoc, bindingDoc map[string]any) err
 		return fmt.Errorf("RoleBinding flux-system/ark-flux-kustomization-reader must bind ServiceAccount ark-system/ark-control-plane")
 	}
 	return nil
+}
+
+func validateArkImagesManifest(repoRoot string) error {
+	stage2KustPath := filepath.Join(repoRoot, "bootstrap", "stage-2-kubevirt", "kustomization.yaml")
+	kustDocs, err := ParseYAMLDocuments(stage2KustPath)
+	if err != nil {
+		return err
+	}
+	kustRes := stringSetFromSlice(sliceFromMap(kustDocs[0], "resources"))
+	if !kustRes["ark-images.yaml"] {
+		return fmt.Errorf("bootstrap/stage-2-kubevirt/kustomization.yaml must list ark-images.yaml")
+	}
+
+	arkImagesPath := filepath.Join(repoRoot, "bootstrap", "stage-2-kubevirt", "ark-images.yaml")
+	docs, err := ParseYAMLDocuments(arkImagesPath)
+	if err != nil {
+		return err
+	}
+
+	var nsDoc, clonerRole, cloneBinding, mgrRole, mgrBinding, caRole, caBinding, arkImagesNetPol, cdiNetPol, cloudInitRole, cloudInitDefaultBinding map[string]any
+	for _, doc := range docs {
+		kind, _ := doc["kind"].(string)
+		name := nestedString(doc, "metadata", "name")
+		ns := nestedString(doc, "metadata", "namespace")
+		switch {
+		case kind == "Namespace" && name == "ark-images":
+			nsDoc = doc
+		case kind == "ClusterRole" && name == "ark-cdi-image-cloner":
+			clonerRole = doc
+		case kind == "RoleBinding" && ns == "ark-images" && name == "allow-tenant-clones":
+			cloneBinding = doc
+		case kind == "Role" && ns == "ark-images" && name == "ark-images-manager":
+			mgrRole = doc
+		case kind == "RoleBinding" && ns == "ark-images" && name == "ark-images-manager":
+			mgrBinding = doc
+		case kind == "Role" && ns == "cdi" && name == "ark-cdi-ca-reader":
+			caRole = doc
+		case kind == "RoleBinding" && ns == "cdi" && name == "ark-cdi-ca-reader":
+			caBinding = doc
+		case kind == "NetworkPolicy" && ns == "ark-images" && name == "ark-cdi-importer-deny-egress":
+			arkImagesNetPol = doc
+		case kind == "NetworkPolicy" && ns == "cdi" && name == "ark-cdi-importer-deny-egress":
+			cdiNetPol = doc
+		case kind == "ClusterRole" && name == "ark-cloudinit-secret-manager":
+			cloudInitRole = doc
+		case kind == "RoleBinding" && ns == "default" && name == "ark-cloudinit-secret-manager":
+			cloudInitDefaultBinding = doc
+		case kind == "ClusterRoleBinding" && nestedString(doc, "roleRef", "name") == "ark-cloudinit-secret-manager":
+			return fmt.Errorf("ClusterRole/ark-cloudinit-secret-manager must never be bound cluster-wide via ClusterRoleBinding %q", name)
+		}
+	}
+
+	if nsDoc == nil {
+		return fmt.Errorf("ark-images.yaml missing Namespace/ark-images")
+	}
+	nsLabels := nestedMap(nsDoc, "metadata", "labels")
+	if got, _ := nsLabels["ark.cloudos.io/managed"].(string); got != "true" {
+		return fmt.Errorf("Namespace/ark-images ark.cloudos.io/managed = %q, want true", got)
+	}
+	if got, _ := nsLabels["pod-security.kubernetes.io/enforce"].(string); got != "baseline" {
+		return fmt.Errorf("Namespace/ark-images PSA enforce = %q, want baseline", got)
+	}
+	if got, _ := nestedMap(nsDoc, "metadata", "annotations")["kustomize.toolkit.fluxcd.io/prune"].(string); got != "disabled" {
+		return fmt.Errorf("Namespace/ark-images kustomize.toolkit.fluxcd.io/prune = %q, want disabled", got)
+	}
+
+	if clonerRole == nil {
+		return fmt.Errorf("ark-images.yaml missing ClusterRole/ark-cdi-image-cloner")
+	}
+	clonerRules := nestedSlice(clonerRole, "rules")
+	if len(clonerRules) != 1 {
+		return fmt.Errorf("ClusterRole/ark-cdi-image-cloner must have exactly 1 rule, got %d", len(clonerRules))
+	}
+	clonerRule, ok := clonerRules[0].(map[string]any)
+	if !ok {
+		return fmt.Errorf("ClusterRole/ark-cdi-image-cloner invalid rule")
+	}
+	if !stringSetExact(stringSetFromSlice(sliceFromMap(clonerRule, "apiGroups")), "cdi.kubevirt.io") ||
+		!stringSetExact(stringSetFromSlice(sliceFromMap(clonerRule, "resources")), "datavolumes/source") ||
+		!stringSetExact(stringSetFromSlice(sliceFromMap(clonerRule, "verbs")), "create") {
+		return fmt.Errorf("ClusterRole/ark-cdi-image-cloner must strictly allow cdi.kubevirt.io datavolumes/source create only")
+	}
+
+	if cloneBinding == nil {
+		return fmt.Errorf("ark-images.yaml missing RoleBinding/ark-images/allow-tenant-clones")
+	}
+	if nestedString(cloneBinding, "roleRef", "kind") != "ClusterRole" ||
+		nestedString(cloneBinding, "roleRef", "name") != "ark-cdi-image-cloner" {
+		return fmt.Errorf("RoleBinding/ark-images/allow-tenant-clones must reference ClusterRole/ark-cdi-image-cloner")
+	}
+	wantSubjects := map[string]bool{
+		"kubevirt/virt-controller":         false,
+		"flux-system/kustomize-controller": false,
+		"ark-system/ark-control-plane":     false,
+	}
+	cloneSubjects := nestedSlice(cloneBinding, "subjects")
+	if len(cloneSubjects) != len(wantSubjects) {
+		return fmt.Errorf("RoleBinding/ark-images/allow-tenant-clones must bind exactly 3 ServiceAccounts, got %d", len(cloneSubjects))
+	}
+	for _, raw := range cloneSubjects {
+		sub, ok := raw.(map[string]any)
+		if !ok || sub["kind"] != "ServiceAccount" {
+			return fmt.Errorf("RoleBinding/ark-images/allow-tenant-clones forbids non-ServiceAccount subject %+v", raw)
+		}
+		key := fmt.Sprintf("%s/%s", sub["namespace"], sub["name"])
+		seen, allowed := wantSubjects[key]
+		if !allowed || seen {
+			return fmt.Errorf("RoleBinding/ark-images/allow-tenant-clones unexpected or duplicate subject %s", key)
+		}
+		wantSubjects[key] = true
+	}
+
+	if err := validateArkImagesManagerRBAC(mgrRole, mgrBinding); err != nil {
+		return err
+	}
+	if err := validateCdiCAReaderRBAC(caRole, caBinding); err != nil {
+		return err
+	}
+	if err := validateCdiImporterDenyEgress("ark-images/ark-cdi-importer-deny-egress", arkImagesNetPol); err != nil {
+		return err
+	}
+	if err := validateCdiImporterDenyEgress("cdi/ark-cdi-importer-deny-egress", cdiNetPol); err != nil {
+		return err
+	}
+	if err := validateCloudInitSecretManagerRBAC(cloudInitRole, cloudInitDefaultBinding); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateArkImagesManagerRBAC(roleDoc, bindingDoc map[string]any) error {
+	if roleDoc == nil || bindingDoc == nil {
+		return fmt.Errorf("ark-images.yaml missing Role or RoleBinding ark-images/ark-images-manager")
+	}
+	var hasCDI, hasUploadToken, hasCore bool
+	for _, raw := range nestedSlice(roleDoc, "rules") {
+		rule, ok := raw.(map[string]any)
+		if !ok {
+			return fmt.Errorf("Role/ark-images/ark-images-manager invalid rule")
+		}
+		groups := stringSetFromSlice(sliceFromMap(rule, "apiGroups"))
+		resources := stringSetFromSlice(sliceFromMap(rule, "resources"))
+		verbs := stringSetFromSlice(sliceFromMap(rule, "verbs"))
+		switch {
+		case stringSetExact(groups, "cdi.kubevirt.io") && stringSetExact(resources, "datavolumes", "datasources") && stringSetExact(verbs, "get", "list", "watch", "create", "update", "patch", "delete"):
+			hasCDI = true
+		case stringSetExact(groups, "upload.cdi.kubevirt.io") && stringSetExact(resources, "uploadtokenrequests") && stringSetExact(verbs, "create"):
+			hasUploadToken = true
+		case stringSetExact(groups, "") && stringSetExact(resources, "persistentvolumeclaims", "configmaps") && stringSetExact(verbs, "get", "list", "watch", "create", "update", "patch", "delete"):
+			hasCore = true
+		default:
+			return fmt.Errorf("Role/ark-images/ark-images-manager unexpected rule")
+		}
+	}
+	if !hasCDI || !hasUploadToken || !hasCore {
+		return fmt.Errorf("Role/ark-images/ark-images-manager missing required rules")
+	}
+	return validateSingleControlPlaneRoleBinding("ark-images/ark-images-manager", "Role", "ark-images-manager", bindingDoc)
+}
+
+func validateCdiCAReaderRBAC(roleDoc, bindingDoc map[string]any) error {
+	if roleDoc == nil || bindingDoc == nil {
+		return fmt.Errorf("ark-images.yaml missing Role or RoleBinding cdi/ark-cdi-ca-reader")
+	}
+	rules := nestedSlice(roleDoc, "rules")
+	if len(rules) != 1 {
+		return fmt.Errorf("Role/cdi/ark-cdi-ca-reader must have 1 rule, got %d", len(rules))
+	}
+	rule, ok := rules[0].(map[string]any)
+	if !ok {
+		return fmt.Errorf("Role/cdi/ark-cdi-ca-reader invalid rule")
+	}
+	if !stringSetExact(stringSetFromSlice(sliceFromMap(rule, "apiGroups")), "") ||
+		!stringSetExact(stringSetFromSlice(sliceFromMap(rule, "resources")), "configmaps", "secrets") ||
+		!stringSetExact(stringSetFromSlice(sliceFromMap(rule, "resourceNames")), "cdi-uploadproxy-signer-bundle") ||
+		!stringSetExact(stringSetFromSlice(sliceFromMap(rule, "verbs")), "get") {
+		return fmt.Errorf("Role/cdi/ark-cdi-ca-reader must strictly grant get on cdi-uploadproxy-signer-bundle only")
+	}
+	return validateSingleControlPlaneRoleBinding("cdi/ark-cdi-ca-reader", "Role", "ark-cdi-ca-reader", bindingDoc)
+}
+
+func validateSingleControlPlaneRoleBinding(label, roleKind, roleName string, bindingDoc map[string]any) error {
+	if nestedString(bindingDoc, "roleRef", "kind") != roleKind || nestedString(bindingDoc, "roleRef", "name") != roleName {
+		return fmt.Errorf("RoleBinding %s must reference %s/%s", label, roleKind, roleName)
+	}
+	subjects := nestedSlice(bindingDoc, "subjects")
+	if len(subjects) != 1 {
+		return fmt.Errorf("RoleBinding %s must bind exactly 1 subject, got %d", label, len(subjects))
+	}
+	sub, ok := subjects[0].(map[string]any)
+	if !ok || sub["kind"] != "ServiceAccount" || sub["name"] != "ark-control-plane" || sub["namespace"] != "ark-system" {
+		return fmt.Errorf("RoleBinding %s must bind ServiceAccount ark-system/ark-control-plane", label)
+	}
+	return nil
+}
+
+func validateCdiImporterDenyEgress(label string, netPol map[string]any) error {
+	if netPol == nil {
+		return fmt.Errorf("ark-images.yaml missing NetworkPolicy %s", label)
+	}
+	podSelector := nestedMap(netPol, "spec", "podSelector")
+	if len(podSelector) != 1 {
+		return fmt.Errorf("NetworkPolicy %s spec.podSelector must contain only matchLabels", label)
+	}
+	matchLabels, ok := podSelector["matchLabels"].(map[string]any)
+	if !ok || len(matchLabels) != 1 || matchLabels["cdi.kubevirt.io"] != "importer" {
+		return fmt.Errorf("NetworkPolicy %s podSelector.matchLabels must strictly match {cdi.kubevirt.io: importer}", label)
+	}
+	if !stringSetExact(stringSetFromSlice(nestedSlice(netPol, "spec", "policyTypes")), "Egress") {
+		return fmt.Errorf("NetworkPolicy %s policyTypes must be [Egress]", label)
+	}
+	egressSlice := nestedSlice(netPol, "spec", "egress")
+	if len(egressSlice) != 0 {
+		return fmt.Errorf("NetworkPolicy %s must have empty egress rules, got %d", label, len(egressSlice))
+	}
+	return nil
+}
+
+func validateCloudInitSecretManagerRBAC(roleDoc, bindingDoc map[string]any) error {
+	if roleDoc == nil || bindingDoc == nil {
+		return fmt.Errorf("ark-images.yaml missing ClusterRole/ark-cloudinit-secret-manager or RoleBinding default/ark-cloudinit-secret-manager")
+	}
+	rules := nestedSlice(roleDoc, "rules")
+	if len(rules) != 1 {
+		return fmt.Errorf("ClusterRole/ark-cloudinit-secret-manager must have 1 rule, got %d", len(rules))
+	}
+	rule, ok := rules[0].(map[string]any)
+	if !ok {
+		return fmt.Errorf("ClusterRole/ark-cloudinit-secret-manager invalid rule")
+	}
+	if !stringSetExact(stringSetFromSlice(sliceFromMap(rule, "apiGroups")), "") ||
+		!stringSetExact(stringSetFromSlice(sliceFromMap(rule, "resources")), "secrets") ||
+		!stringSetExact(stringSetFromSlice(sliceFromMap(rule, "verbs")), "get", "list", "create", "delete") {
+		return fmt.Errorf("ClusterRole/ark-cloudinit-secret-manager must allow core secrets get/list/create/delete only")
+	}
+	return validateSingleControlPlaneRoleBinding("default/ark-cloudinit-secret-manager", "ClusterRole", "ark-cloudinit-secret-manager", bindingDoc)
 }
 
 func sliceFromMap(m map[string]any, key string) []any {
