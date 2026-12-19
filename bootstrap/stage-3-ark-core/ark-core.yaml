@@ -131,7 +131,7 @@ spec:
         node-role.cloudos.io/controller: "true"
       initContainers:
         - name: tls-legacy-migrate
-          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.2@sha256:4217278e4eebc6577174f8740bfa8e31630b317663ee10e1ad13b0747b682f0a
+          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.0@sha256:3bcaa9e6a055194342f06edb923822f6f7660f399a2b693c537765eff078a78a
           securityContext:
             runAsUser: 0
             runAsGroup: 0
@@ -160,7 +160,7 @@ spec:
             - name: tls-ca
               mountPath: /var/lib/ark-tls-ca
         - name: tls-sync
-          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.2@sha256:4217278e4eebc6577174f8740bfa8e31630b317663ee10e1ad13b0747b682f0a
+          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.0@sha256:3bcaa9e6a055194342f06edb923822f6f7660f399a2b693c537765eff078a78a
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
@@ -197,7 +197,7 @@ spec:
               mountPath: /etc/ark/tls-vol
       containers:
         - name: ark-control-plane
-          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.2@sha256:4217278e4eebc6577174f8740bfa8e31630b317663ee10e1ad13b0747b682f0a
+          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.0@sha256:3bcaa9e6a055194342f06edb923822f6f7660f399a2b693c537765eff078a78a
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
@@ -323,7 +323,7 @@ spec:
         node-role.cloudos.io/controller: "true"
       containers:
         - name: ark-web-console
-          image: ghcr.io/ark-cloud-repo/ark-web-console:v0.3.2@sha256:9febcd25af25aa1028aec92ca065616e0053e7060e2492e30cc605a586693fed
+          image: ghcr.io/ark-cloud-repo/ark-web-console:v0.4.0@sha256:8514b0f473d2b817d858648c639c023516c739d83a15259e1630621d9d907b30
           securityContext:
             readOnlyRootFilesystem: true
             runAsNonRoot: true
@@ -691,3 +691,104 @@ metadata:
     kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
     kustomize.toolkit.fluxcd.io/prune: disabled
 data: {}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: ark-disk-probe
+  namespace: ark-system
+  labels:
+    app: ark-disk-probe
+spec:
+  selector:
+    matchLabels:
+      app: ark-disk-probe
+  template:
+    metadata:
+      labels:
+        app: ark-disk-probe
+    spec:
+      serviceAccountName: ark-disk-probe
+      automountServiceAccountToken: false
+      hostPID: false
+      hostNetwork: false
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: ark-disk-probe
+          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.0@sha256:3bcaa9e6a055194342f06edb923822f6f7660f399a2b693c537765eff078a78a
+          command: ["/ark-disk-probe"]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          args:
+            - --control-plane-url=https://ark-control-plane.ark-system.svc.cluster.local:8443
+            - --token-file=/var/run/secrets/ark-disk-probe/token
+            - --ca-file=/etc/ark/ca/ca.crt
+            - --listen-addr=:8444
+            - --host-root=/host
+          env:
+            - name: ARK_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          ports:
+            - containerPort: 8444
+              name: https
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 32Mi
+          volumeMounts:
+            - name: ark-probe-token
+              mountPath: /var/run/secrets/ark-disk-probe
+              readOnly: true
+            - name: ark-probe-ca
+              mountPath: /etc/ark/ca
+              readOnly: true
+            - name: host-sys
+              mountPath: /host/sys
+              readOnly: true
+            - name: host-udev
+              mountPath: /host/udev
+              readOnly: true
+            - name: host-dev-disk
+              mountPath: /host/dev-disk
+              readOnly: true
+            - name: host-var
+              mountPath: /host/var
+              readOnly: true
+              mountPropagation: HostToContainer
+      volumes:
+        - name: ark-probe-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: ark-disk-probe
+                  expirationSeconds: 3600
+                  path: token
+        - name: ark-probe-ca
+          configMap:
+            name: ark-probe-ca
+        - name: host-sys
+          hostPath:
+            path: /sys
+        - name: host-udev
+          hostPath:
+            path: /run/udev/data
+        - name: host-dev-disk
+          hostPath:
+            path: /dev/disk
+        - name: host-var
+          hostPath:
+            path: /var
