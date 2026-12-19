@@ -1513,18 +1513,24 @@ func validateArkImagesManifest(repoRoot string) error {
 		return fmt.Errorf("RoleBinding/ark-images/allow-tenant-clones must reference ClusterRole/ark-cdi-image-cloner")
 	}
 	wantSubjects := map[string]bool{
-		"kubevirt/virt-controller":         false,
+		"kubevirt/kubevirt-controller":     false,
 		"flux-system/kustomize-controller": false,
 		"ark-system/ark-control-plane":     false,
+		"default/default":                  false,
 	}
 	cloneSubjects := nestedSlice(cloneBinding, "subjects")
 	if len(cloneSubjects) != len(wantSubjects) {
-		return fmt.Errorf("RoleBinding/ark-images/allow-tenant-clones must bind exactly 3 ServiceAccounts, got %d", len(cloneSubjects))
+		return fmt.Errorf("RoleBinding/ark-images/allow-tenant-clones must bind exactly 4 ServiceAccounts, got %d", len(cloneSubjects))
 	}
 	for _, raw := range cloneSubjects {
 		sub, ok := raw.(map[string]any)
 		if !ok || sub["kind"] != "ServiceAccount" {
 			return fmt.Errorf("RoleBinding/ark-images/allow-tenant-clones forbids non-ServiceAccount subject %+v", raw)
+		}
+		if rawAG, hasAG := sub["apiGroup"]; hasAG {
+			if ag, ok := rawAG.(string); !ok || ag != "" {
+				return fmt.Errorf("RoleBinding/ark-images/allow-tenant-clones forbids apiGroup %v on ServiceAccount subject", rawAG)
+			}
 		}
 		key := fmt.Sprintf("%s/%s", sub["namespace"], sub["name"])
 		seen, allowed := wantSubjects[key]

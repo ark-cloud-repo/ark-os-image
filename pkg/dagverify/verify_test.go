@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-const pinnedControlPlaneImage = "ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.2@sha256:6195b703ec7178fc2ed3c2496e512708d9627f754549bc25253d319a5d0ad45d"
+const pinnedControlPlaneImage = "ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.3@sha256:31869841da66fff48c014153e5e92beb5aab08b4a6a1c31569ad7324eabfef50"
 const pinnedWebConsoleImage = "ghcr.io/ark-cloud-repo/ark-web-console:v0.4.0@sha256:8514b0f473d2b817d858648c639c023516c739d83a15259e1630621d9d907b30"
 
 func TestAllYAMLValid(t *testing.T) {
@@ -857,6 +857,43 @@ func TestPhase6ArkImagesRBACAndNetworkPolicyContracts(t *testing.T) {
 		}
 		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
 			t.Fatal("expected ValidateBootstrapDAG failure when extra tenant SA is added")
+		}
+	})
+
+	t.Run("rejects legacy virt-controller SA in allow-tenant-clones", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-2-kubevirt", "ark-images.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := strings.Replace(string(raw), "name: kubevirt-controller", "name: virt-controller", 1)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when legacy virt-controller SA is used")
+		}
+	})
+
+	t.Run("rejects ark-images default SA in allow-tenant-clones", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-2-kubevirt", "ark-images.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		mutated := strings.Replace(
+			string(raw),
+			"  - kind: ServiceAccount\n    name: default\n    namespace: default",
+			"  - kind: ServiceAccount\n    name: default\n    namespace: ark-images",
+			1,
+		)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when ark-images default SA is bound")
 		}
 	})
 
