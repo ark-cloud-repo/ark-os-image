@@ -28,7 +28,7 @@ roleRef:
   name: ark-cdi-image-cloner
 subjects:
   - kind: ServiceAccount
-    name: virt-controller
+    name: kubevirt-controller
     namespace: kubevirt
   - kind: ServiceAccount
     name: kustomize-controller
@@ -36,6 +36,9 @@ subjects:
   - kind: ServiceAccount
     name: ark-control-plane
     namespace: ark-system
+  - kind: ServiceAccount
+    name: default
+    namespace: default
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
