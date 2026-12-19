@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-const pinnedControlPlaneImage = "ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.4@sha256:09e555f8ea9ff132ad62d328bfd943d02c39cb3ff67bf177b37e7c5d745e118c"
+const pinnedControlPlaneImage = "ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.5@sha256:1a4ac081d3c528c8959d842f40008c1eb6b26f9ff929907d30369c3367ac397a"
 const pinnedWebConsoleImage = "ghcr.io/ark-cloud-repo/ark-web-console:v0.4.0@sha256:8514b0f473d2b817d858648c639c023516c739d83a15259e1630621d9d907b30"
 
 func TestAllYAMLValid(t *testing.T) {
@@ -1118,6 +1118,56 @@ func TestPhase6Day2StorageInfraAndDiskProbeContracts(t *testing.T) {
 		}
 		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
 			t.Fatal("expected ValidateBootstrapDAG failure when ark-probe-ca-sync adds create verb")
+		}
+	})
+
+	t.Run("enforces least-privilege migrator HelmRelease delete RBAC", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			oldText string
+			newText string
+		}{
+			{
+				name:    "rejects delete verb on local-path-config migrator",
+				oldText: "    resourceNames: [\"local-path-config\"]\n    verbs: [\"get\", \"patch\"]",
+				newText: "    resourceNames: [\"local-path-config\"]\n    verbs: [\"get\", \"patch\", \"delete\"]",
+			},
+			{
+				name:    "rejects removing resourceNames from csi-nfs migrator",
+				oldText: "    resourceNames: [\"csi-driver-nfs\"]\n    verbs: [\"get\", \"patch\", \"delete\"]",
+				newText: "    verbs: [\"get\", \"patch\", \"delete\"]",
+			},
+			{
+				name:    "rejects missing delete verb on csi-nfs migrator",
+				oldText: "    resourceNames: [\"csi-driver-nfs\"]\n    verbs: [\"get\", \"patch\", \"delete\"]",
+				newText: "    resourceNames: [\"csi-driver-nfs\"]\n    verbs: [\"get\", \"patch\"]",
+			},
+			{
+				name:    "rejects extra update verb on rook-ceph migrator",
+				oldText: "    resourceNames: [\"rook-ceph\"]\n    verbs: [\"get\", \"patch\", \"delete\"]",
+				newText: "    resourceNames: [\"rook-ceph\"]\n    verbs: [\"get\", \"patch\", \"update\", \"delete\"]",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				tmpRoot := cloneRepo(t)
+				target := filepath.Join(tmpRoot, "bootstrap", "stage-3-ark-core", "ark-core.yaml")
+				raw, err := os.ReadFile(target)
+				if err != nil {
+					t.Fatalf("ReadFile: %v", err)
+				}
+				content := string(raw)
+				if strings.Count(content, tc.oldText) != 1 {
+					t.Fatalf("expected exactly 1 occurrence of %q", tc.oldText)
+				}
+				mutated := strings.Replace(content, tc.oldText, tc.newText, 1)
+				if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+					t.Fatalf("WriteFile: %v", err)
+				}
+				if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+					t.Fatalf("expected ValidateBootstrapDAG failure for %s", tc.name)
+				}
+			})
 		}
 	})
 

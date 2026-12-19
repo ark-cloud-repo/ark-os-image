@@ -1974,16 +1974,16 @@ func validateDay2StorageCoreContracts(
 			{groups: []string{""}, resources: []string{"configmaps"}, names: []string{"local-path-config"}, verbs: []string{"get", "patch"}},
 		},
 		"csi-nfs/ark-csi-nfs-migrator": {
-			{groups: []string{"helm.toolkit.fluxcd.io"}, resources: []string{"helmreleases"}, names: []string{"csi-driver-nfs"}, verbs: []string{"get", "patch"}},
+			{groups: []string{"helm.toolkit.fluxcd.io"}, resources: []string{"helmreleases"}, names: []string{"csi-driver-nfs"}, verbs: []string{"get", "patch", "delete"}},
 		},
 		"democratic-csi/ark-democratic-csi-migrator": {
-			{groups: []string{"helm.toolkit.fluxcd.io"}, resources: []string{"helmreleases"}, names: []string{"democratic-csi"}, verbs: []string{"get", "patch"}},
+			{groups: []string{"helm.toolkit.fluxcd.io"}, resources: []string{"helmreleases"}, names: []string{"democratic-csi"}, verbs: []string{"get", "patch", "delete"}},
 		},
 		"longhorn-system/ark-longhorn-migrator": {
-			{groups: []string{"helm.toolkit.fluxcd.io"}, resources: []string{"helmreleases"}, names: []string{"longhorn"}, verbs: []string{"get", "patch"}},
+			{groups: []string{"helm.toolkit.fluxcd.io"}, resources: []string{"helmreleases"}, names: []string{"longhorn"}, verbs: []string{"get", "patch", "delete"}},
 		},
 		"rook-ceph/ark-rook-ceph-migrator": {
-			{groups: []string{"helm.toolkit.fluxcd.io"}, resources: []string{"helmreleases"}, names: []string{"rook-ceph"}, verbs: []string{"get", "patch"}},
+			{groups: []string{"helm.toolkit.fluxcd.io"}, resources: []string{"helmreleases"}, names: []string{"rook-ceph"}, verbs: []string{"get", "patch", "delete"}},
 		},
 	}
 	var roleKeys []string
