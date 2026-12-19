@@ -143,7 +143,7 @@ spec:
         node-role.cloudos.io/controller: "true"
       initContainers:
         - name: tls-legacy-migrate
-          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.2@sha256:6195b703ec7178fc2ed3c2496e512708d9627f754549bc25253d319a5d0ad45d
+          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.3@sha256:31869841da66fff48c014153e5e92beb5aab08b4a6a1c31569ad7324eabfef50
           securityContext:
             runAsUser: 0
             runAsGroup: 0
@@ -172,7 +172,7 @@ spec:
             - name: tls-ca
               mountPath: /var/lib/ark-tls-ca
         - name: tls-sync
-          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.2@sha256:6195b703ec7178fc2ed3c2496e512708d9627f754549bc25253d319a5d0ad45d
+          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.3@sha256:31869841da66fff48c014153e5e92beb5aab08b4a6a1c31569ad7324eabfef50
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
@@ -209,7 +209,7 @@ spec:
               mountPath: /etc/ark/tls-vol
       containers:
         - name: ark-control-plane
-          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.2@sha256:6195b703ec7178fc2ed3c2496e512708d9627f754549bc25253d319a5d0ad45d
+          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.3@sha256:31869841da66fff48c014153e5e92beb5aab08b4a6a1c31569ad7324eabfef50
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
@@ -730,7 +730,7 @@ spec:
           effect: NoSchedule
       containers:
         - name: ark-disk-probe
-          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.2@sha256:6195b703ec7178fc2ed3c2496e512708d9627f754549bc25253d319a5d0ad45d
+          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.3@sha256:31869841da66fff48c014153e5e92beb5aab08b4a6a1c31569ad7324eabfef50
           command: ["/ark-disk-probe"]
           securityContext:
             runAsNonRoot: true
