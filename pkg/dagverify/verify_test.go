@@ -19,8 +19,8 @@ import (
 	"time"
 )
 
-const pinnedControlPlaneImage = "ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.2@sha256:4217278e4eebc6577174f8740bfa8e31630b317663ee10e1ad13b0747b682f0a"
-const pinnedWebConsoleImage = "ghcr.io/ark-cloud-repo/ark-web-console:v0.3.2@sha256:9febcd25af25aa1028aec92ca065616e0053e7060e2492e30cc605a586693fed"
+const pinnedControlPlaneImage = "ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.1@sha256:2f1735c61823c9fc5d3b491b5d5782ff051de25430cf1c90ac14aab259a81c0a"
+const pinnedWebConsoleImage = "ghcr.io/ark-cloud-repo/ark-web-console:v0.4.0@sha256:8514b0f473d2b817d858648c639c023516c739d83a15259e1630621d9d907b30"
 
 func TestAllYAMLValid(t *testing.T) {
 	wd, err := os.Getwd()
@@ -270,13 +270,13 @@ func TestBootstrapDAGNegativeMutationsFail(t *testing.T) {
 			name:    "image mismatch between tls-sync and main container",
 			relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
 			oldText: "- name: tls-sync\n          image: " + pinnedControlPlaneImage,
-			newText: "- name: tls-sync\n          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.2@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			newText: "- name: tls-sync\n          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		},
 		{
 			name:    "image mismatch between tls-legacy-migrate and main container",
 			relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
 			oldText: "- name: tls-legacy-migrate\n          image: " + pinnedControlPlaneImage,
-			newText: "- name: tls-legacy-migrate\n          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.2@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			newText: "- name: tls-legacy-migrate\n          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		},
 		{
 			name:    "tls-legacy-migrate forbidden capability",
@@ -325,14 +325,14 @@ func TestBootstrapDAGNegativeMutationsFail(t *testing.T) {
 			name:    "web-console mutable version tag without digest fails",
 			relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
 			oldText: "- name: ark-web-console\n          image: " + pinnedWebConsoleImage,
-			newText: "- name: ark-web-console\n          image: ghcr.io/ark-cloud-repo/ark-web-console:v0.3.2",
+			newText: "- name: ark-web-console\n          image: ghcr.io/ark-cloud-repo/ark-web-console:v0.4.0",
 			wantErr: "container ark-web-console image",
 		},
 		{
 			name:    "web-console malformed short digest fails",
 			relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
 			oldText: "- name: ark-web-console\n          image: " + pinnedWebConsoleImage,
-			newText: "- name: ark-web-console\n          image: ghcr.io/ark-cloud-repo/ark-web-console:v0.3.2@sha256:deadbeef",
+			newText: "- name: ark-web-console\n          image: ghcr.io/ark-cloud-repo/ark-web-console:v0.4.0@sha256:deadbeef",
 			wantErr: "container ark-web-console image",
 		},
 		{
@@ -427,7 +427,7 @@ func TestBootstrapDAGNegativeMutationsFail(t *testing.T) {
 		},
 		{
 			name:      "malformed short digest fails",
-			imageRef:  "ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.2@sha256:deadbeef",
+			imageRef:  "ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.0@sha256:deadbeef",
 			wantError: true,
 		},
 	} {
@@ -445,6 +445,13 @@ func TestBootstrapDAGNegativeMutationsFail(t *testing.T) {
 				t.Fatalf("ReadFile: %v", err)
 			}
 			mutated := strings.ReplaceAll(string(raw), pinnedControlPlaneImage, tc.imageRef)
+			if !tc.wantError {
+				dsIdx := strings.Index(mutated, "\n---\napiVersion: apps/v1\nkind: DaemonSet\n")
+				if dsIdx < 0 {
+					t.Fatalf("expected DaemonSet/ark-disk-probe in ark-core.yaml")
+				}
+				mutated = mutated[:dsIdx]
+			}
 			if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
 				t.Fatalf("WriteFile: %v", err)
 			}
@@ -1093,138 +1100,257 @@ func TestPhase6Day2StorageInfraAndDiskProbeContracts(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects DaemonSet ark-disk-probe running pre-v0.4.0 image", func(t *testing.T) {
-		tmpRoot := cloneRepo(t)
-		target := filepath.Join(tmpRoot, "bootstrap", "stage-3-ark-core", "ark-core.yaml")
-		raw, err := os.ReadFile(target)
-		if err != nil {
-			t.Fatalf("ReadFile: %v", err)
-		}
-		v032DS := "\n---\napiVersion: apps/v1\nkind: DaemonSet\nmetadata:\n  name: ark-disk-probe\n  namespace: ark-system\nspec:\n  selector:\n    matchLabels:\n      app: ark-disk-probe\n  template:\n    metadata:\n      labels:\n        app: ark-disk-probe\n    spec:\n      serviceAccountName: ark-disk-probe\n      automountServiceAccountToken: false\n      hostPID: false\n      hostNetwork: false\n      containers:\n        - name: ark-disk-probe\n          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.2@sha256:4217278e4eebc6577174f8740bfa8e31630b317663ee10e1ad13b0747b682f0a\n"
-		if err := os.WriteFile(target, []byte(string(raw)+v032DS), 0o644); err != nil {
-			t.Fatalf("WriteFile: %v", err)
-		}
-		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
-			t.Fatal("expected ValidateBootstrapDAG failure when DaemonSet/ark-disk-probe uses pre-v0.4.0 image")
+	t.Run("rejects DaemonSet ark-disk-probe running pre-v0.4.1 image", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			img  string
+		}{
+			{
+				name: "pre-v0.4.0 single container override",
+				img:  "ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.2@sha256:4217278e4eebc6577174f8740bfa8e31630b317663ee10e1ad13b0747b682f0a",
+			},
+			{
+				name: "v0.4.0 lacking --mountinfo-path across all refs",
+				img:  "ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.0@sha256:3bcaa9e6a055194342f06edb923822f6f7660f399a2b693c537765eff078a78a",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tmpRoot := cloneRepo(t)
+				target := filepath.Join(tmpRoot, "bootstrap", "stage-3-ark-core", "ark-core.yaml")
+				raw, err := os.ReadFile(target)
+				if err != nil {
+					t.Fatalf("ReadFile: %v", err)
+				}
+				content := string(raw)
+				mutated := strings.ReplaceAll(content, pinnedControlPlaneImage, tc.img)
+				if strings.HasPrefix(tc.name, "pre-v0.4.0") {
+					oldDSImg := "- name: ark-disk-probe\n          image: " + pinnedControlPlaneImage
+					newDSImg := "- name: ark-disk-probe\n          image: " + tc.img
+					if !strings.Contains(content, oldDSImg) {
+						t.Fatalf("expected DaemonSet/ark-disk-probe image %q", pinnedControlPlaneImage)
+					}
+					mutated = strings.Replace(content, oldDSImg, newDSImg, 1)
+				}
+				if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+					t.Fatalf("WriteFile: %v", err)
+				}
+				if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+					t.Fatalf("expected ValidateBootstrapDAG failure for %s", tc.name)
+				}
+			})
 		}
 	})
 
-	t.Run("enforces v0.4.0 DaemonSet presence, required CA mount, and no raw /dev", func(t *testing.T) {
-		v040Digest := "ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.0@sha256:1111111111111111111111111111111111111111111111111111111111111111"
-		v032Digest := "ghcr.io/ark-cloud-repo/ark-control-plane:v0.3.2@sha256:4217278e4eebc6577174f8740bfa8e31630b317663ee10e1ad13b0747b682f0a"
-		dsTemplate := `
----
-apiVersion: apps/v1
-kind: DaemonSet
-metadata:
-  name: ark-disk-probe
-  namespace: ark-system
-spec:
-  selector:
-    matchLabels:
-      app: ark-disk-probe
-  template:
-    metadata:
-      labels:
-        app: ark-disk-probe
-    spec:
-      serviceAccountName: ark-disk-probe
-      automountServiceAccountToken: false
-      hostPID: false
-      hostNetwork: false
-      containers:
-        - name: ark-disk-probe
-          image: ` + v040Digest + `
-          securityContext:
-            runAsNonRoot: true
-            runAsUser: 65532
-            runAsGroup: 65532
-            readOnlyRootFilesystem: true
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop: ["ALL"]
-          volumeMounts:
-            - name: ark-probe-token
-              mountPath: /var/run/secrets/ark-disk-probe
-              readOnly: true
-            - name: ark-probe-ca
-              mountPath: /etc/ark/ca
-              readOnly: true
-            - name: host-sys
-              mountPath: /host/sys
-              readOnly: true
-            - name: host-udev
-              mountPath: /host/udev
-              readOnly: true
-            - name: host-dev-disk
-              mountPath: /host/dev-disk
-              readOnly: true
-            - name: host-var
-              mountPath: /host/var
-              readOnly: true
-      volumes:
-        - name: ark-probe-token
-          projected:
-            sources:
-              - serviceAccountToken:
-                  audience: ark-disk-probe
-        - name: ark-probe-ca
-          configMap:
-            name: ark-probe-ca
-        - name: host-sys
-          hostPath:
-            path: /sys
-        - name: host-udev
-          hostPath:
-            path: /run/udev/data
-        - name: host-dev-disk
-          hostPath:
-            path: /dev/disk
-        - name: host-var
-          hostPath:
-            path: /var
-`
+	t.Run("enforces hardened v0.4.1 DaemonSet mounts, mountinfo flag, and ark-system PSA", func(t *testing.T) {
 		tmpValid := cloneRepo(t)
 		targetValid := filepath.Join(tmpValid, "bootstrap", "stage-3-ark-core", "ark-core.yaml")
 		baseRaw, err := os.ReadFile(targetValid)
 		if err != nil {
 			t.Fatalf("ReadFile: %v", err)
 		}
-		v040Deploy := strings.ReplaceAll(string(baseRaw), v032Digest, v040Digest)
-		if err := os.WriteFile(targetValid, []byte(v040Deploy+dsTemplate), 0o644); err != nil {
-			t.Fatalf("WriteFile: %v", err)
+		baseContent := string(baseRaw)
+		if got := strings.Count(baseContent, pinnedControlPlaneImage); got != 4 {
+			t.Fatalf("expected 4 pinned control-plane image refs (3 control-plane + ark-disk-probe), got %d", got)
 		}
 		if err := ValidateBootstrapDAG(tmpValid); err != nil {
-			t.Fatalf("expected valid v0.4.0 DaemonSet to pass, got %v", err)
+			t.Fatalf("expected valid v0.4.1 DaemonSet to pass, got %v", err)
+		}
+
+		dsIdx := strings.Index(baseContent, "\n---\napiVersion: apps/v1\nkind: DaemonSet\n")
+		if dsIdx < 0 {
+			t.Fatal("expected DaemonSet/ark-disk-probe document in ark-core.yaml")
 		}
 
 		tmpMissingDS := cloneRepo(t)
 		targetMissing := filepath.Join(tmpMissingDS, "bootstrap", "stage-3-ark-core", "ark-core.yaml")
-		if err := os.WriteFile(targetMissing, []byte(v040Deploy), 0o644); err != nil {
+		if err := os.WriteFile(targetMissing, []byte(baseContent[:dsIdx]), 0o644); err != nil {
 			t.Fatalf("WriteFile: %v", err)
 		}
 		if err := ValidateBootstrapDAG(tmpMissingDS); err == nil {
-			t.Fatal("expected ValidateBootstrapDAG failure when v0.4.0 Deployment omits DaemonSet/ark-disk-probe")
+			t.Fatal("expected ValidateBootstrapDAG failure when v0.4.1 Deployment omits DaemonSet/ark-disk-probe")
 		}
 
-		tmpOptionalCA := cloneRepo(t)
-		targetOptional := filepath.Join(tmpOptionalCA, "bootstrap", "stage-3-ark-core", "ark-core.yaml")
-		optMutated := strings.Replace(v040Deploy+dsTemplate, "name: ark-probe-ca\n        - name: host-sys", "name: ark-probe-ca\n            optional: true\n        - name: host-sys", 1)
-		if err := os.WriteFile(targetOptional, []byte(optMutated), 0o644); err != nil {
-			t.Fatalf("WriteFile: %v", err)
-		}
-		if err := ValidateBootstrapDAG(tmpOptionalCA); err == nil {
-			t.Fatal("expected ValidateBootstrapDAG failure when v0.4.0 DaemonSet marks ark-probe-ca optional")
+		mutations := []struct {
+			name    string
+			relFile string
+			oldText string
+			newText string
+			talos   bool
+		}{
+			{
+				name:    "optional ark-probe-ca",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "- name: ark-probe-ca\n          configMap:\n            name: ark-probe-ca",
+				newText: "- name: ark-probe-ca\n          configMap:\n            name: ark-probe-ca\n            optional: true",
+			},
+			{
+				name:    "raw /dev hostPath",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "path: /dev/disk",
+				newText: "path: /dev",
+			},
+			{
+				name:    "reintroduce host-var with HostToContainer",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "            - name: host-mountinfo\n              mountPath: /host/mountinfo\n              readOnly: true\n              mountPropagation: None\n              recursiveReadOnly: Enabled",
+				newText: "            - name: host-var\n              mountPath: /host/var\n              readOnly: true\n              mountPropagation: HostToContainer",
+			},
+			{
+				name:    "reintroduce host-var with None",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "        - name: host-mountinfo\n          hostPath:\n            path: /proc/1/mountinfo\n            type: File",
+				newText: "        - name: host-var\n          hostPath:\n            path: /var",
+			},
+			{
+				name:    "host-sys mountPropagation HostToContainer",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "            - name: host-sys\n              mountPath: /host/sys\n              readOnly: true\n              mountPropagation: None\n              recursiveReadOnly: Enabled",
+				newText: "            - name: host-sys\n              mountPath: /host/sys\n              readOnly: true\n              mountPropagation: HostToContainer\n              recursiveReadOnly: Enabled",
+			},
+			{
+				name:    "host-mountinfo missing mountPropagation None",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "            - name: host-mountinfo\n              mountPath: /host/mountinfo\n              readOnly: true\n              mountPropagation: None\n              recursiveReadOnly: Enabled",
+				newText: "            - name: host-mountinfo\n              mountPath: /host/mountinfo\n              readOnly: true\n              recursiveReadOnly: Enabled",
+			},
+			{
+				name:    "host-sys missing recursiveReadOnly Enabled",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "            - name: host-sys\n              mountPath: /host/sys\n              readOnly: true\n              mountPropagation: None\n              recursiveReadOnly: Enabled",
+				newText: "            - name: host-sys\n              mountPath: /host/sys\n              readOnly: true\n              mountPropagation: None",
+			},
+			{
+				name:    "host-mountinfo recursiveReadOnly IfPossible",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "            - name: host-mountinfo\n              mountPath: /host/mountinfo\n              readOnly: true\n              mountPropagation: None\n              recursiveReadOnly: Enabled",
+				newText: "            - name: host-mountinfo\n              mountPath: /host/mountinfo\n              readOnly: true\n              mountPropagation: None\n              recursiveReadOnly: IfPossible",
+			},
+			{
+				name:    "omit --mountinfo-path arg",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "            - --mountinfo-path=/host/mountinfo\n",
+				newText: "",
+			},
+			{
+				name:    "host-mountinfo path /proc instead of /proc/1/mountinfo",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "            path: /proc/1/mountinfo\n            type: File",
+				newText: "            path: /proc",
+			},
+			{
+				name:    "host-mountinfo omits type File",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "            path: /proc/1/mountinfo\n            type: File",
+				newText: "            path: /proc/1/mountinfo",
+			},
+			{
+				name:    "ark-system missing enforce privileged",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "  name: ark-system\n  labels:\n    ark.cloudos.io/managed: \"true\"\n    pod-security.kubernetes.io/enforce: privileged",
+				newText: "  name: ark-system\n  labels:\n    ark.cloudos.io/managed: \"true\"",
+			},
+			{
+				name:    "ark-system wrong audit label",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "  name: ark-system\n  labels:\n    ark.cloudos.io/managed: \"true\"\n    pod-security.kubernetes.io/enforce: privileged\n    pod-security.kubernetes.io/audit: baseline",
+				newText: "  name: ark-system\n  labels:\n    ark.cloudos.io/managed: \"true\"\n    pod-security.kubernetes.io/enforce: privileged\n    pod-security.kubernetes.io/audit: privileged",
+			},
+			{
+				name:    "ark-system wrong warn label",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "  name: ark-system\n  labels:\n    ark.cloudos.io/managed: \"true\"\n    pod-security.kubernetes.io/enforce: privileged\n    pod-security.kubernetes.io/audit: baseline\n    pod-security.kubernetes.io/warn: baseline",
+				newText: "  name: ark-system\n  labels:\n    ark.cloudos.io/managed: \"true\"\n    pod-security.kubernetes.io/enforce: privileged\n    pod-security.kubernetes.io/audit: baseline\n    pod-security.kubernetes.io/warn: privileged",
+			},
+			{
+				name:    "ark-system missing prune disabled",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "  name: ark-system\n  labels:\n    ark.cloudos.io/managed: \"true\"\n    pod-security.kubernetes.io/enforce: privileged\n    pod-security.kubernetes.io/audit: baseline\n    pod-security.kubernetes.io/warn: baseline\n  annotations:\n    kustomize.toolkit.fluxcd.io/prune: disabled",
+				newText: "  name: ark-system\n  labels:\n    ark.cloudos.io/managed: \"true\"\n    pod-security.kubernetes.io/enforce: privileged\n    pod-security.kubernetes.io/audit: baseline\n    pod-security.kubernetes.io/warn: baseline",
+			},
+			{
+				name:    "talos all-in-one ark-system missing enforce privileged",
+				relFile: filepath.Join("talos", "all-in-one.yaml"),
+				oldText: "            pod-security.kubernetes.io/enforce: privileged\n",
+				newText: "",
+				talos:   true,
+			},
+			{
+				name:    "talos controlplane ark-system missing enforce privileged",
+				relFile: filepath.Join("talos", "controlplane.yaml"),
+				oldText: "            pod-security.kubernetes.io/enforce: privileged\n",
+				newText: "",
+				talos:   true,
+			},
+			{
+				name:    "duplicate host-sys mount before valid entry",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "            - name: host-sys\n              mountPath: /host/sys\n              readOnly: true\n              mountPropagation: None\n              recursiveReadOnly: Enabled",
+				newText: "            - name: host-sys\n              mountPath: /other\n              readOnly: false\n            - name: host-sys\n              mountPath: /host/sys\n              readOnly: true\n              mountPropagation: None\n              recursiveReadOnly: Enabled",
+			},
+			{
+				name:    "duplicate host-mountinfo mount after valid entry",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "            - name: host-mountinfo\n              mountPath: /host/mountinfo\n              readOnly: true\n              mountPropagation: None\n              recursiveReadOnly: Enabled",
+				newText: "            - name: host-mountinfo\n              mountPath: /host/mountinfo\n              readOnly: true\n              mountPropagation: None\n              recursiveReadOnly: Enabled\n            - name: host-mountinfo\n              mountPath: /other-mi\n              readOnly: false",
+			},
+			{
+				name:    "append single-dash -mountinfo-path override",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "            - --mountinfo-path=/host/mountinfo",
+				newText: "            - --mountinfo-path=/host/mountinfo\n            - -mountinfo-path=/proc/self/mountinfo",
+			},
+			{
+				name:    "append separated --mountinfo-path override",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "            - --mountinfo-path=/host/mountinfo",
+				newText: "            - --mountinfo-path=/host/mountinfo\n            - --mountinfo-path\n            - /proc/self/mountinfo",
+			},
+			{
+				name:    "insert double-dash before --mountinfo-path",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "            - --mountinfo-path=/host/mountinfo",
+				newText: "            - --\n            - --mountinfo-path=/host/mountinfo",
+			},
+			{
+				name:    "insert positional arg before --mountinfo-path",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "            - --mountinfo-path=/host/mountinfo",
+				newText: "            - positional\n            - --mountinfo-path=/host/mountinfo",
+			},
+			{
+				name:    "inject flag override in command",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "          command: [\"/ark-disk-probe\"]",
+				newText: "          command: [\"/ark-disk-probe\", \"-mountinfo-path=/proc/self/mountinfo\"]",
+			},
 		}
 
-		tmpRawDev := cloneRepo(t)
-		targetRawDev := filepath.Join(tmpRawDev, "bootstrap", "stage-3-ark-core", "ark-core.yaml")
-		rawDevMutated := strings.Replace(v040Deploy+dsTemplate, "path: /dev/disk", "path: /dev", 1)
-		if err := os.WriteFile(targetRawDev, []byte(rawDevMutated), 0o644); err != nil {
-			t.Fatalf("WriteFile: %v", err)
-		}
-		if err := ValidateBootstrapDAG(tmpRawDev); err == nil {
-			t.Fatal("expected ValidateBootstrapDAG failure when v0.4.0 DaemonSet mounts raw /dev")
+		for _, tc := range mutations {
+			t.Run(tc.name, func(t *testing.T) {
+				tmpRoot := cloneRepo(t)
+				target := filepath.Join(tmpRoot, tc.relFile)
+				raw, err := os.ReadFile(target)
+				if err != nil {
+					t.Fatalf("ReadFile: %v", err)
+				}
+				content := string(raw)
+				if !strings.Contains(content, tc.oldText) {
+					t.Fatalf("fixture %s missing expected text for %s", tc.relFile, tc.name)
+				}
+				mutated := strings.Replace(content, tc.oldText, tc.newText, 1)
+				if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+					t.Fatalf("WriteFile: %v", err)
+				}
+				if tc.talos {
+					if err := ValidateTalosConfigs(tmpRoot); err == nil {
+						t.Fatalf("expected ValidateTalosConfigs failure for %s", tc.name)
+					}
+					return
+				}
+				if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+					t.Fatalf("expected ValidateBootstrapDAG failure for %s", tc.name)
+				}
+			})
 		}
 	})
 

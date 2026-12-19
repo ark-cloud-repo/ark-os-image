@@ -261,6 +261,9 @@ func ValidateTalosConfigs(repoRoot string) error {
 					return fmt.Errorf("%s: inlineManifests missing %q", rel, token)
 				}
 			}
+			if err := validateTalosInlineArkSystemNamespace(rel, inline); err != nil {
+				return err
+			}
 			extras := stringSetFromSlice(nestedSlice(doc, "cluster", "extraManifests"))
 			if len(extras) < 2 {
 				return fmt.Errorf("%s: cluster.extraManifests must include Flux install and Ark RBAC URLs", rel)
@@ -569,6 +572,9 @@ func ValidateBootstrapDAG(repoRoot string) error {
 		if got, _ := psaLabels[want.key].(string); got != want.val {
 			return fmt.Errorf("Namespace local-path-storage %s = %q, want %s", want.key, got, want.val)
 		}
+	}
+	if err := validateArkSystemNamespace(namespaces["ark-system"]); err != nil {
+		return err
 	}
 	if err := validateDay2Stage1SeedsAndCSINamespaces(namespaces, localPathSC, localPathCM); err != nil {
 		return err
@@ -1039,8 +1045,10 @@ func validateControlPlaneTLSManifest(deploy, tlsCAPVC, caRole, caRoleBinding map
 }
 
 type containerMountInfo struct {
-	mountPath string
-	readOnly  bool
+	mountPath         string
+	readOnly          bool
+	mountPropagation  string
+	recursiveReadOnly string
 }
 
 func mountMap(c map[string]any) map[string]containerMountInfo {
@@ -1050,8 +1058,15 @@ func mountMap(c map[string]any) map[string]containerMountInfo {
 			name, _ := m["name"].(string)
 			mp, _ := m["mountPath"].(string)
 			ro, _ := m["readOnly"].(bool)
+			prop, _ := m["mountPropagation"].(string)
+			rro, _ := m["recursiveReadOnly"].(string)
 			if name != "" {
-				out[name] = containerMountInfo{mountPath: filepath.ToSlash(filepath.Clean(mp)), readOnly: ro}
+				out[name] = containerMountInfo{
+					mountPath:         filepath.ToSlash(filepath.Clean(mp)),
+					readOnly:          ro,
+					mountPropagation:  prop,
+					recursiveReadOnly: rro,
+				}
 			}
 		}
 	}
@@ -2093,31 +2108,118 @@ func validateExactControlPlaneRole(
 	return validateSingleControlPlaneRoleBinding(key, "Role", roleName, bindingDoc)
 }
 
-func controlPlaneImageHasDiskProbe(img string) bool {
+func validateArkSystemNamespace(nsDoc map[string]any) error {
+	if nsDoc == nil {
+		return fmt.Errorf("missing Namespace/ark-system")
+	}
+	labels := nestedMap(nsDoc, "metadata", "labels")
+	for _, want := range []struct {
+		key string
+		val string
+	}{
+		{key: "ark.cloudos.io/managed", val: "true"},
+		{key: "pod-security.kubernetes.io/enforce", val: "privileged"},
+		{key: "pod-security.kubernetes.io/audit", val: "baseline"},
+		{key: "pod-security.kubernetes.io/warn", val: "baseline"},
+	} {
+		if got, _ := labels[want.key].(string); got != want.val {
+			return fmt.Errorf("Namespace/ark-system %s = %q, want %s", want.key, got, want.val)
+		}
+	}
+	if prune := nestedString(nsDoc, "metadata", "annotations", "kustomize.toolkit.fluxcd.io/prune"); prune != "disabled" {
+		return fmt.Errorf("Namespace/ark-system prune = %q, want disabled", prune)
+	}
+	return nil
+}
+
+func validateTalosInlineArkSystemNamespace(rel string, inline []any) error {
+	for _, item := range inline {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if name, _ := m["name"].(string); name != "ark-namespaces" {
+			continue
+		}
+		contents, _ := m["contents"].(string)
+		dec := yaml.NewDecoder(strings.NewReader(contents))
+		for {
+			var doc map[string]any
+			err := dec.Decode(&doc)
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				return fmt.Errorf("%s: ark-namespaces inlineManifest decode: %w", rel, err)
+			}
+			if doc["kind"] != "Namespace" || nestedString(doc, "metadata", "name") != "ark-system" {
+				continue
+			}
+			labels := nestedMap(doc, "metadata", "labels")
+			for _, want := range []struct {
+				key string
+				val string
+			}{
+				{key: "ark.cloudos.io/managed", val: "true"},
+				{key: "pod-security.kubernetes.io/enforce", val: "privileged"},
+				{key: "pod-security.kubernetes.io/audit", val: "baseline"},
+				{key: "pod-security.kubernetes.io/warn", val: "baseline"},
+			} {
+				if got, _ := labels[want.key].(string); got != want.val {
+					return fmt.Errorf("%s: inline Namespace/ark-system %s = %q, want %s", rel, want.key, got, want.val)
+				}
+			}
+			return nil
+		}
+		return fmt.Errorf("%s: ark-namespaces inlineManifest missing Namespace/ark-system", rel)
+	}
+	return fmt.Errorf("%s: inlineManifests missing ark-namespaces", rel)
+}
+
+func controlPlaneImageVersion(img string) (major, minor, patch int, ok bool) {
 	if !isValidControlPlaneImage(img) {
-		return false
+		return 0, 0, 0, false
 	}
 	rest := strings.TrimPrefix(img, "ghcr.io/ark-cloud-repo/ark-control-plane")
 	if !strings.HasPrefix(rest, ":") {
-		return false
+		return 0, 0, 0, false
 	}
 	tagAndDigest := strings.TrimPrefix(rest, ":")
 	atIdx := strings.Index(tagAndDigest, "@")
 	if atIdx <= 0 {
-		return false
+		return 0, 0, 0, false
 	}
 	tag := strings.TrimPrefix(tagAndDigest[:atIdx], "v")
 	parts := strings.Split(tag, ".")
 	if len(parts) < 2 {
-		return false
+		return 0, 0, 0, false
 	}
-	major, err1 := strconv.Atoi(parts[0])
+	maj, err1 := strconv.Atoi(parts[0])
 	minorStr, _, _ := strings.Cut(parts[1], "-")
-	minor, err2 := strconv.Atoi(minorStr)
+	min, err2 := strconv.Atoi(minorStr)
 	if err1 != nil || err2 != nil {
-		return false
+		return 0, 0, 0, false
 	}
-	return major > 0 || (major == 0 && minor >= 4)
+	pat := 0
+	if len(parts) >= 3 {
+		patchStr, _, _ := strings.Cut(parts[2], "-")
+		p, err3 := strconv.Atoi(patchStr)
+		if err3 != nil {
+			return 0, 0, 0, false
+		}
+		pat = p
+	}
+	return maj, min, pat, true
+}
+
+func controlPlaneImageRequiresDiskProbe(img string) bool {
+	major, minor, _, ok := controlPlaneImageVersion(img)
+	return ok && (major > 0 || (major == 0 && minor >= 4))
+}
+
+func controlPlaneImageSupportsMountinfoFlag(img string) bool {
+	major, minor, patch, ok := controlPlaneImageVersion(img)
+	return ok && (major > 0 || (major == 0 && minor > 4) || (major == 0 && minor == 4 && patch >= 1))
 }
 
 func validateDiskProbeDaemonSet(ds, arkCoreDeploy map[string]any) error {
@@ -2129,7 +2231,7 @@ func validateDiskProbeDaemonSet(ds, arkCoreDeploy map[string]any) error {
 		}
 	}
 	if ds == nil {
-		if controlPlaneImageHasDiskProbe(cpImg) {
+		if controlPlaneImageRequiresDiskProbe(cpImg) {
 			return fmt.Errorf("missing DaemonSet/ark-system/ark-disk-probe for v0.4.0+ control-plane image %q", cpImg)
 		}
 		return nil
@@ -2159,8 +2261,8 @@ func validateDiskProbeDaemonSet(ds, arkCoreDeploy map[string]any) error {
 		return fmt.Errorf("DaemonSet/ark-disk-probe missing container ark-disk-probe")
 	}
 	probeImg, _ := probeContainer["image"].(string)
-	if !controlPlaneImageHasDiskProbe(probeImg) {
-		return fmt.Errorf("DaemonSet/ark-disk-probe image %q must be a v0.4.0+ digest containing /ark-disk-probe", probeImg)
+	if !controlPlaneImageSupportsMountinfoFlag(probeImg) {
+		return fmt.Errorf("DaemonSet/ark-disk-probe image %q must be a v0.4.1+ digest supporting --mountinfo-path", probeImg)
 	}
 	if probeImg != cpImg {
 		return fmt.Errorf("DaemonSet/ark-disk-probe image %q must match pinned ark-control-plane image %q", probeImg, cpImg)
@@ -2168,45 +2270,148 @@ func validateDiskProbeDaemonSet(ds, arkCoreDeploy map[string]any) error {
 	if err := validateNonRoot65532ContainerSC(probeContainer, true); err != nil {
 		return fmt.Errorf("DaemonSet/ark-disk-probe %w", err)
 	}
-	mounts := mountMap(probeContainer)
-	wantMounts := map[string]string{
-		"ark-probe-token": "/var/run/secrets/ark-disk-probe",
-		"ark-probe-ca":    "/etc/ark/ca",
-		"host-sys":        "/host/sys",
-		"host-udev":       "/host/udev",
-		"host-dev-disk":   "/host/dev-disk",
-		"host-var":        "/host/var",
+	probeCmd := sliceFromMap(probeContainer, "command")
+	if len(probeCmd) != 1 || probeCmd[0] != "/ark-disk-probe" {
+		return fmt.Errorf("DaemonSet/ark-disk-probe command = %v, want [/ark-disk-probe]", probeCmd)
 	}
-	if len(mounts) != len(wantMounts) {
-		return fmt.Errorf("DaemonSet/ark-disk-probe must define strictly %d mounts, got %d", len(wantMounts), len(mounts))
+	requiredArgs := map[string]string{
+		"control-plane-url": "https://ark-control-plane.ark-system.svc.cluster.local:8443",
+		"token-file":        "/var/run/secrets/ark-disk-probe/token",
+		"ca-file":           "/etc/ark/ca/ca.crt",
+		"listen-addr":       ":8444",
+		"host-root":         "/host",
+		"mountinfo-path":    "/host/mountinfo",
 	}
-	for name, mp := range wantMounts {
-		info, ok := mounts[name]
-		if !ok || info.mountPath != mp || !info.readOnly {
-			return fmt.Errorf("DaemonSet/ark-disk-probe mount %s = %+v, want readOnly at %s", name, info, mp)
-		}
-	}
-
-	var hasProjectedToken, hasCAConfigMap bool
-	allowedHostPaths := map[string]string{
-		"host-sys":      "/sys",
-		"host-udev":     "/run/udev/data",
-		"host-dev-disk": "/dev/disk",
-		"host-var":      "/var",
-	}
-	for _, raw := range nestedSlice(podSpec, "volumes") {
-		v, ok := raw.(map[string]any)
+	seenArgs := make(map[string]bool, len(requiredArgs)+1)
+	matchedRequired := 0
+	for _, raw := range sliceFromMap(probeContainer, "args") {
+		arg, ok := raw.(string)
 		if !ok {
+			return fmt.Errorf("DaemonSet/ark-disk-probe arg must be a string")
+		}
+		if !strings.HasPrefix(arg, "--") || arg == "--" || strings.HasPrefix(arg, "---") {
+			return fmt.Errorf("DaemonSet/ark-disk-probe arg %q must use --key=value form", arg)
+		}
+		key, val, ok := strings.Cut(arg[2:], "=")
+		if !ok || key == "" || val == "" {
+			return fmt.Errorf("DaemonSet/ark-disk-probe arg %q must use non-empty --key=value form", arg)
+		}
+		if seenArgs[key] {
+			return fmt.Errorf("DaemonSet/ark-disk-probe duplicate arg %q", key)
+		}
+		seenArgs[key] = true
+		if expected, req := requiredArgs[key]; req {
+			if val != expected {
+				return fmt.Errorf("DaemonSet/ark-disk-probe arg --%s=%q, want %q", key, val, expected)
+			}
+			matchedRequired++
 			continue
 		}
+		if key == "interval" {
+			dur, err := time.ParseDuration(val)
+			if err != nil || dur <= 0 {
+				return fmt.Errorf("DaemonSet/ark-disk-probe arg --interval=%q must be a positive duration", val)
+			}
+			continue
+		}
+		return fmt.Errorf("DaemonSet/ark-disk-probe unexpected arg %q", arg)
+	}
+	if matchedRequired != len(requiredArgs) {
+		return fmt.Errorf("DaemonSet/ark-disk-probe matched %d/%d required args", matchedRequired, len(requiredArgs))
+	}
+
+	rawMounts := nestedSlice(probeContainer, "volumeMounts")
+	wantMounts := map[string]struct {
+		mountPath string
+		isHost    bool
+	}{
+		"ark-probe-token": {mountPath: "/var/run/secrets/ark-disk-probe", isHost: false},
+		"ark-probe-ca":    {mountPath: "/etc/ark/ca", isHost: false},
+		"host-sys":        {mountPath: "/host/sys", isHost: true},
+		"host-udev":       {mountPath: "/host/udev", isHost: true},
+		"host-dev-disk":   {mountPath: "/host/dev-disk", isHost: true},
+		"host-mountinfo":  {mountPath: "/host/mountinfo", isHost: true},
+	}
+	if len(rawMounts) != len(wantMounts) {
+		return fmt.Errorf("DaemonSet/ark-disk-probe must define strictly %d volumeMounts, got %d", len(wantMounts), len(rawMounts))
+	}
+	seenMounts := make(map[string]bool, len(wantMounts))
+	for _, raw := range rawMounts {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			return fmt.Errorf("DaemonSet/ark-disk-probe contains non-object volumeMount")
+		}
+		name, _ := m["name"].(string)
+		if name == "" || seenMounts[name] {
+			return fmt.Errorf("DaemonSet/ark-disk-probe duplicate or empty volumeMount name %q", name)
+		}
+		spec, ok := wantMounts[name]
+		if !ok {
+			return fmt.Errorf("DaemonSet/ark-disk-probe unexpected volumeMount %q", name)
+		}
+		mp, _ := m["mountPath"].(string)
+		cleanMP := filepath.ToSlash(filepath.Clean(mp))
+		ro, _ := m["readOnly"].(bool)
+		prop, _ := m["mountPropagation"].(string)
+		rro, _ := m["recursiveReadOnly"].(string)
+		subPath, _ := m["subPath"].(string)
+		subPathExpr, _ := m["subPathExpr"].(string)
+		if cleanMP != spec.mountPath || !ro || subPath != "" || subPathExpr != "" {
+			return fmt.Errorf("DaemonSet/ark-disk-probe mount %s = {path:%q ro:%v subPath:%q subPathExpr:%q}, want readOnly at %s", name, cleanMP, ro, subPath, subPathExpr, spec.mountPath)
+		}
+		if spec.isHost && (prop != "None" || rro != "Enabled") {
+			return fmt.Errorf("DaemonSet/ark-disk-probe host mount %s must set mountPropagation=None and recursiveReadOnly=Enabled, got prop=%q rro=%q", name, prop, rro)
+		}
+		seenMounts[name] = true
+	}
+	if len(seenMounts) != len(wantMounts) {
+		return fmt.Errorf("DaemonSet/ark-disk-probe matched %d/%d required volumeMounts", len(seenMounts), len(wantMounts))
+	}
+
+	volumes := nestedSlice(podSpec, "volumes")
+	if len(volumes) != 6 {
+		return fmt.Errorf("DaemonSet/ark-disk-probe must define strictly 6 volumes, got %d", len(volumes))
+	}
+	var hasProjectedToken, hasCAConfigMap bool
+	allowedHostPaths := map[string]struct {
+		path     string
+		wantType string
+	}{
+		"host-sys":       {path: "/sys"},
+		"host-udev":      {path: "/run/udev/data"},
+		"host-dev-disk":  {path: "/dev/disk"},
+		"host-mountinfo": {path: "/proc/1/mountinfo", wantType: "File"},
+	}
+	seenVolumes := make(map[string]bool, 6)
+	seenHostPaths := make(map[string]bool, 4)
+	for _, raw := range volumes {
+		v, ok := raw.(map[string]any)
+		if !ok {
+			return fmt.Errorf("DaemonSet/ark-disk-probe contains non-object volume")
+		}
 		vName, _ := v["name"].(string)
+		if vName == "" || seenVolumes[vName] {
+			return fmt.Errorf("DaemonSet/ark-disk-probe duplicate or empty volume name %q", vName)
+		}
+		seenVolumes[vName] = true
 		if _, hasSecret := v["secret"]; hasSecret {
 			return fmt.Errorf("DaemonSet/ark-disk-probe must never mount Secret volume %q", vName)
 		}
-		if hostPath := nestedString(v, "hostPath", "path"); hostPath != "" {
-			if allowedHostPaths[vName] != hostPath {
-				return fmt.Errorf("DaemonSet/ark-disk-probe forbidden hostPath %s=%q", vName, hostPath)
+		if hpSpec, isHost := allowedHostPaths[vName]; isHost {
+			hostPath := nestedString(v, "hostPath", "path")
+			if hostPath != hpSpec.path {
+				return fmt.Errorf("DaemonSet/ark-disk-probe forbidden hostPath %s=%q, want %q", vName, hostPath, hpSpec.path)
 			}
+			if hpSpec.wantType != "" {
+				if gotType := nestedString(v, "hostPath", "type"); gotType != hpSpec.wantType {
+					return fmt.Errorf("DaemonSet/ark-disk-probe hostPath %s type=%q, want %q", vName, gotType, hpSpec.wantType)
+				}
+			}
+			seenHostPaths[vName] = true
+			continue
+		}
+		if hostPath := nestedString(v, "hostPath", "path"); hostPath != "" {
+			return fmt.Errorf("DaemonSet/ark-disk-probe forbidden hostPath %s=%q", vName, hostPath)
 		}
 		if vName == "ark-probe-token" {
 			for _, srcRaw := range nestedSlice(v, "projected", "sources") {
@@ -2216,16 +2421,19 @@ func validateDiskProbeDaemonSet(ds, arkCoreDeploy map[string]any) error {
 					}
 				}
 			}
+			continue
 		}
 		if vName == "ark-probe-ca" && nestedString(v, "configMap", "name") == "ark-probe-ca" {
 			if opt, hasOpt := nestedBool(v, "configMap", "optional"); hasOpt && opt {
 				return fmt.Errorf("DaemonSet/ark-disk-probe ConfigMap/ark-probe-ca must not be optional")
 			}
 			hasCAConfigMap = true
+			continue
 		}
+		return fmt.Errorf("DaemonSet/ark-disk-probe unexpected volume %q", vName)
 	}
-	if !hasProjectedToken || !hasCAConfigMap {
-		return fmt.Errorf("DaemonSet/ark-disk-probe must mount projected token (aud=ark-disk-probe) and ConfigMap/ark-probe-ca")
+	if !hasProjectedToken || !hasCAConfigMap || len(seenHostPaths) != len(allowedHostPaths) {
+		return fmt.Errorf("DaemonSet/ark-disk-probe must mount projected token (aud=ark-disk-probe), ConfigMap/ark-probe-ca, and all 4 hostPaths")
 	}
 	return nil
 }
