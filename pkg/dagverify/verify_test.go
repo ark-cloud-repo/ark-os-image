@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-const pinnedControlPlaneImage = "ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.1@sha256:2f1735c61823c9fc5d3b491b5d5782ff051de25430cf1c90ac14aab259a81c0a"
+const pinnedControlPlaneImage = "ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.2@sha256:6195b703ec7178fc2ed3c2496e512708d9627f754549bc25253d319a5d0ad45d"
 const pinnedWebConsoleImage = "ghcr.io/ark-cloud-repo/ark-web-console:v0.4.0@sha256:8514b0f473d2b817d858648c639c023516c739d83a15259e1630621d9d907b30"
 
 func TestAllYAMLValid(t *testing.T) {
