@@ -1,3 +1,15 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ark-system
+  labels:
+    ark.cloudos.io/managed: "true"
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/audit: baseline
+    pod-security.kubernetes.io/warn: baseline
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
+---
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
@@ -131,7 +143,7 @@ spec:
         node-role.cloudos.io/controller: "true"
       initContainers:
         - name: tls-legacy-migrate
-          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.0@sha256:3bcaa9e6a055194342f06edb923822f6f7660f399a2b693c537765eff078a78a
+          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.1@sha256:2f1735c61823c9fc5d3b491b5d5782ff051de25430cf1c90ac14aab259a81c0a
           securityContext:
             runAsUser: 0
             runAsGroup: 0
@@ -160,7 +172,7 @@ spec:
             - name: tls-ca
               mountPath: /var/lib/ark-tls-ca
         - name: tls-sync
-          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.0@sha256:3bcaa9e6a055194342f06edb923822f6f7660f399a2b693c537765eff078a78a
+          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.1@sha256:2f1735c61823c9fc5d3b491b5d5782ff051de25430cf1c90ac14aab259a81c0a
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
@@ -197,7 +209,7 @@ spec:
               mountPath: /etc/ark/tls-vol
       containers:
         - name: ark-control-plane
-          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.0@sha256:3bcaa9e6a055194342f06edb923822f6f7660f399a2b693c537765eff078a78a
+          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.1@sha256:2f1735c61823c9fc5d3b491b5d5782ff051de25430cf1c90ac14aab259a81c0a
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
@@ -718,7 +730,7 @@ spec:
           effect: NoSchedule
       containers:
         - name: ark-disk-probe
-          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.0@sha256:3bcaa9e6a055194342f06edb923822f6f7660f399a2b693c537765eff078a78a
+          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.1@sha256:2f1735c61823c9fc5d3b491b5d5782ff051de25430cf1c90ac14aab259a81c0a
           command: ["/ark-disk-probe"]
           securityContext:
             runAsNonRoot: true
@@ -734,6 +746,7 @@ spec:
             - --ca-file=/etc/ark/ca/ca.crt
             - --listen-addr=:8444
             - --host-root=/host
+            - --mountinfo-path=/host/mountinfo
           env:
             - name: ARK_NODE_NAME
               valueFrom:
@@ -759,16 +772,23 @@ spec:
             - name: host-sys
               mountPath: /host/sys
               readOnly: true
+              mountPropagation: None
+              recursiveReadOnly: Enabled
             - name: host-udev
               mountPath: /host/udev
               readOnly: true
+              mountPropagation: None
+              recursiveReadOnly: Enabled
             - name: host-dev-disk
               mountPath: /host/dev-disk
               readOnly: true
-            - name: host-var
-              mountPath: /host/var
+              mountPropagation: None
+              recursiveReadOnly: Enabled
+            - name: host-mountinfo
+              mountPath: /host/mountinfo
               readOnly: true
-              mountPropagation: HostToContainer
+              mountPropagation: None
+              recursiveReadOnly: Enabled
       volumes:
         - name: ark-probe-token
           projected:
@@ -789,6 +809,7 @@ spec:
         - name: host-dev-disk
           hostPath:
             path: /dev/disk
-        - name: host-var
+        - name: host-mountinfo
           hostPath:
-            path: /var
+            path: /proc/1/mountinfo
+            type: File

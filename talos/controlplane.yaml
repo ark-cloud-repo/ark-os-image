@@ -128,6 +128,9 @@ cluster:
           name: ark-system
           labels:
             ark.cloudos.io/managed: "true"
+            pod-security.kubernetes.io/enforce: privileged
+            pod-security.kubernetes.io/audit: baseline
+            pod-security.kubernetes.io/warn: baseline
         ---
         apiVersion: v1
         kind: Namespace
