@@ -1281,6 +1281,48 @@ func TestPhase6Day2StorageInfraAndDiskProbeContracts(t *testing.T) {
 				newText: "",
 				talos:   true,
 			},
+			{
+				name:    "duplicate host-sys mount before valid entry",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "            - name: host-sys\n              mountPath: /host/sys\n              readOnly: true\n              mountPropagation: None\n              recursiveReadOnly: Enabled",
+				newText: "            - name: host-sys\n              mountPath: /other\n              readOnly: false\n            - name: host-sys\n              mountPath: /host/sys\n              readOnly: true\n              mountPropagation: None\n              recursiveReadOnly: Enabled",
+			},
+			{
+				name:    "duplicate host-mountinfo mount after valid entry",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "            - name: host-mountinfo\n              mountPath: /host/mountinfo\n              readOnly: true\n              mountPropagation: None\n              recursiveReadOnly: Enabled",
+				newText: "            - name: host-mountinfo\n              mountPath: /host/mountinfo\n              readOnly: true\n              mountPropagation: None\n              recursiveReadOnly: Enabled\n            - name: host-mountinfo\n              mountPath: /other-mi\n              readOnly: false",
+			},
+			{
+				name:    "append single-dash -mountinfo-path override",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "            - --mountinfo-path=/host/mountinfo",
+				newText: "            - --mountinfo-path=/host/mountinfo\n            - -mountinfo-path=/proc/self/mountinfo",
+			},
+			{
+				name:    "append separated --mountinfo-path override",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "            - --mountinfo-path=/host/mountinfo",
+				newText: "            - --mountinfo-path=/host/mountinfo\n            - --mountinfo-path\n            - /proc/self/mountinfo",
+			},
+			{
+				name:    "insert double-dash before --mountinfo-path",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "            - --mountinfo-path=/host/mountinfo",
+				newText: "            - --\n            - --mountinfo-path=/host/mountinfo",
+			},
+			{
+				name:    "insert positional arg before --mountinfo-path",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "            - --mountinfo-path=/host/mountinfo",
+				newText: "            - positional\n            - --mountinfo-path=/host/mountinfo",
+			},
+			{
+				name:    "inject flag override in command",
+				relFile: filepath.Join("bootstrap", "stage-3-ark-core", "ark-core.yaml"),
+				oldText: "          command: [\"/ark-disk-probe\"]",
+				newText: "          command: [\"/ark-disk-probe\", \"-mountinfo-path=/proc/self/mountinfo\"]",
+			},
 		}
 
 		for _, tc := range mutations {
