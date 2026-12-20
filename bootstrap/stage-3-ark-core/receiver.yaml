@@ -23,6 +23,7 @@ spec:
     - name: ark-stage-3-ark-core
   interval: 24h
   retryInterval: 1m
+  timeout: 5m
   prune: true
   wait: false
   path: ./tenants
@@ -42,6 +43,7 @@ spec:
     - name: ark-stage-3-ark-core
   interval: 24h
   retryInterval: 1m
+  timeout: 5m
   prune: true
   wait: false
   path: ./storage/infra
@@ -61,6 +63,7 @@ spec:
     - name: ark-storage-infra
   interval: 24h
   retryInterval: 15s
+  timeout: 5m
   prune: true
   wait: false
   path: ./storage/clusters
@@ -80,6 +83,7 @@ spec:
   dependsOn:
     - name: ark-stage-3-ark-core
   interval: 24h
+  timeout: 10m
   prune: false
   wait: true
   path: ./core

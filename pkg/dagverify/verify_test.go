@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-const pinnedControlPlaneImage = "ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.5@sha256:1a4ac081d3c528c8959d842f40008c1eb6b26f9ff929907d30369c3367ac397a"
+const pinnedControlPlaneImage = "ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.6@sha256:fdaee462d0c5b7c6165892a8cb223fdc2ed0d37a48683cb3256e8da604e68c0f"
 const pinnedWebConsoleImage = "ghcr.io/ark-cloud-repo/ark-web-console:v0.4.0@sha256:8514b0f473d2b817d858648c639c023516c739d83a15259e1630621d9d907b30"
 
 func TestAllYAMLValid(t *testing.T) {
@@ -792,6 +792,76 @@ func TestV032FluxWebhookReceiverAndRBACContracts(t *testing.T) {
 		}
 		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
 			t.Fatal("expected ValidateBootstrapDAG failure when resourceNames is omitted")
+		}
+	})
+
+	t.Run("rejects missing spec.timeout on state-git Kustomizations", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			oldBlock string
+			newBlock string
+		}{
+			{
+				name:     "ark-tenants",
+				oldBlock: "  retryInterval: 1m\n  timeout: 5m\n  prune: true\n  wait: false\n  path: ./tenants",
+				newBlock: "  retryInterval: 1m\n  prune: true\n  wait: false\n  path: ./tenants",
+			},
+			{
+				name:     "ark-storage-infra",
+				oldBlock: "  retryInterval: 1m\n  timeout: 5m\n  prune: true\n  wait: false\n  path: ./storage/infra",
+				newBlock: "  retryInterval: 1m\n  prune: true\n  wait: false\n  path: ./storage/infra",
+			},
+			{
+				name:     "ark-storage-clusters",
+				oldBlock: "  retryInterval: 15s\n  timeout: 5m\n  prune: true\n  wait: false\n  path: ./storage/clusters",
+				newBlock: "  retryInterval: 15s\n  prune: true\n  wait: false\n  path: ./storage/clusters",
+			},
+			{
+				name:     "ark-static-infra",
+				oldBlock: "  interval: 24h\n  timeout: 10m\n  prune: false",
+				newBlock: "  interval: 24h\n  prune: false",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				tmpRoot := cloneRepo(t)
+				target := filepath.Join(tmpRoot, "bootstrap", "stage-3-ark-core", "receiver.yaml")
+				raw, err := os.ReadFile(target)
+				if err != nil {
+					t.Fatalf("ReadFile: %v", err)
+				}
+				if !strings.Contains(string(raw), tc.oldBlock) {
+					t.Fatalf("expected %s block with timeout in receiver.yaml", tc.name)
+				}
+				mutated := strings.Replace(string(raw), tc.oldBlock, tc.newBlock, 1)
+				if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+					t.Fatalf("WriteFile: %v", err)
+				}
+				if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+					t.Fatalf("expected ValidateBootstrapDAG failure when %s omits spec.timeout", tc.name)
+				}
+			})
+		}
+	})
+
+	t.Run("rejects ark-storage-infra spec.timeout exceeding max or interval", func(t *testing.T) {
+		tmpRoot := cloneRepo(t)
+		target := filepath.Join(tmpRoot, "bootstrap", "stage-3-ark-core", "receiver.yaml")
+		raw, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		oldBlock := "  retryInterval: 1m\n  timeout: 5m\n  prune: true\n  wait: false\n  path: ./storage/infra"
+		newBlock := "  retryInterval: 1m\n  timeout: 24h\n  prune: true\n  wait: false\n  path: ./storage/infra"
+		if !strings.Contains(string(raw), oldBlock) {
+			t.Fatal("expected ark-storage-infra block with timeout in receiver.yaml")
+		}
+		mutated := strings.Replace(string(raw), oldBlock, newBlock, 1)
+		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		if err := ValidateBootstrapDAG(tmpRoot); err == nil {
+			t.Fatal("expected ValidateBootstrapDAG failure when ark-storage-infra sets spec.timeout=24h")
 		}
 	})
 }
