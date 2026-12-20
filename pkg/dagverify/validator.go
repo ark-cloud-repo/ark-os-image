@@ -641,6 +641,9 @@ func ValidateBootstrapDAG(repoRoot string) error {
 	if p := nestedString(tenantsKS, "spec", "path"); p != "./tenants" {
 		return fmt.Errorf("ark-tenants spec.path = %q, want ./tenants", p)
 	}
+	if err := validateBoundedKustomizationTimeout("ark-tenants", tenantsKS, 10*time.Minute); err != nil {
+		return err
+	}
 
 	staticKS, ok := kustomizations["ark-static-infra"]
 	if !ok {
@@ -649,6 +652,9 @@ func ValidateBootstrapDAG(repoRoot string) error {
 	staticAnnotations := nestedMap(staticKS, "metadata", "annotations")
 	if gate, _ := staticAnnotations["ark.cloudos.io/system-release-gate"].(string); gate != "core/system-release.yaml" {
 		return fmt.Errorf("ark-static-infra missing system-release-gate annotation core/system-release.yaml")
+	}
+	if err := validateBoundedKustomizationTimeout("ark-static-infra", staticKS, 15*time.Minute); err != nil {
+		return err
 	}
 
 	rx, ok := receivers["ark-tenant-webhook"]
@@ -1908,6 +1914,27 @@ func validateDay2Stage1SeedsAndCSINamespaces(
 	return nil
 }
 
+func validateBoundedKustomizationTimeout(name string, ks map[string]any, maxTimeout time.Duration) error {
+	raw := strings.TrimSpace(nestedString(ks, "spec", "timeout"))
+	if raw == "" {
+		return fmt.Errorf("Kustomization/%s must set spec.timeout", name)
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 || d > maxTimeout {
+		return fmt.Errorf("Kustomization/%s spec.timeout = %q, must be > 0 and <= %s", name, raw, maxTimeout)
+	}
+	if rawInterval := strings.TrimSpace(nestedString(ks, "spec", "interval")); rawInterval != "" {
+		iv, ivErr := time.ParseDuration(rawInterval)
+		if ivErr != nil || iv <= 0 {
+			return fmt.Errorf("Kustomization/%s spec.interval = %q, must be valid duration > 0", name, rawInterval)
+		}
+		if d >= iv {
+			return fmt.Errorf("Kustomization/%s spec.timeout (%s) must be < spec.interval (%s)", name, d, iv)
+		}
+	}
+	return nil
+}
+
 func validateDay2StorageCoreContracts(
 	kustomizations map[string]map[string]any,
 	pvcPriorityLevel map[string]any,
@@ -1946,6 +1973,9 @@ func validateDay2StorageCoreContracts(
 		deps := dependencyNames(ks)
 		if len(deps) != 1 || deps[0] != spec.dep {
 			return fmt.Errorf("Kustomization/%s dependsOn = %v, want [%s]", spec.name, deps, spec.dep)
+		}
+		if err := validateBoundedKustomizationTimeout(spec.name, ks, 10*time.Minute); err != nil {
+			return err
 		}
 	}
 
