@@ -91,7 +91,7 @@ rules:
     verbs: ["get", "list", "watch"]
   - apiGroups: ["kustomize.toolkit.fluxcd.io"]
     resources: ["kustomizations"]
-    resourceNames: ["ark-tenants", "ark-storage-infra", "ark-storage-clusters"]
+    resourceNames: ["ark-tenants", "ark-storage-infra", "ark-storage-clusters", "ark-plugins"]
     verbs: ["patch"]
   - apiGroups: ["source.toolkit.fluxcd.io"]
     resources: ["gitrepositories"]
@@ -143,7 +143,7 @@ spec:
         node-role.cloudos.io/controller: "true"
       initContainers:
         - name: tls-legacy-migrate
-          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.6@sha256:fdaee462d0c5b7c6165892a8cb223fdc2ed0d37a48683cb3256e8da604e68c0f
+          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.5.0@sha256:2eeedc5b86281a243ebaf73dd2339ced702160d08e5d67bd94a49a7db72fdbfa
           securityContext:
             runAsUser: 0
             runAsGroup: 0
@@ -172,7 +172,7 @@ spec:
             - name: tls-ca
               mountPath: /var/lib/ark-tls-ca
         - name: tls-sync
-          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.6@sha256:fdaee462d0c5b7c6165892a8cb223fdc2ed0d37a48683cb3256e8da604e68c0f
+          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.5.0@sha256:2eeedc5b86281a243ebaf73dd2339ced702160d08e5d67bd94a49a7db72fdbfa
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
@@ -209,7 +209,7 @@ spec:
               mountPath: /etc/ark/tls-vol
       containers:
         - name: ark-control-plane
-          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.6@sha256:fdaee462d0c5b7c6165892a8cb223fdc2ed0d37a48683cb3256e8da604e68c0f
+          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.5.0@sha256:2eeedc5b86281a243ebaf73dd2339ced702160d08e5d67bd94a49a7db72fdbfa
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
@@ -335,7 +335,7 @@ spec:
         node-role.cloudos.io/controller: "true"
       containers:
         - name: ark-web-console
-          image: ghcr.io/ark-cloud-repo/ark-web-console:v0.4.0@sha256:8514b0f473d2b817d858648c639c023516c739d83a15259e1630621d9d907b30
+          image: ghcr.io/ark-cloud-repo/ark-web-console:v0.5.0@sha256:92fcb12cda39186767371630add68efe14f5a37bbf3c22a34d41ab6267b5b21c
           securityContext:
             readOnlyRootFilesystem: true
             runAsNonRoot: true
@@ -730,7 +730,7 @@ spec:
           effect: NoSchedule
       containers:
         - name: ark-disk-probe
-          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.6@sha256:fdaee462d0c5b7c6165892a8cb223fdc2ed0d37a48683cb3256e8da604e68c0f
+          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.5.0@sha256:2eeedc5b86281a243ebaf73dd2339ced702160d08e5d67bd94a49a7db72fdbfa
           command: ["/ark-disk-probe"]
           securityContext:
             runAsNonRoot: true
@@ -813,3 +813,58 @@ spec:
           hostPath:
             path: /proc/1/mountinfo
             type: File
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ark-plugins
+  labels:
+    ark.cloudos.io/managed: "true"
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/audit: baseline
+    pod-security.kubernetes.io/warn: baseline
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: ark-official-plugins
+  namespace: flux-system
+spec:
+  type: oci
+  interval: 24h
+  url: oci://ghcr.io/ark-cloud-repo/charts
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ark-plugins-manager
+  namespace: ark-plugins
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods", "services"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["helm.toolkit.fluxcd.io"]
+    resources: ["helmreleases"]
+    verbs: ["get", "list", "watch", "patch", "delete"]
+  - apiGroups: ["faas.ark.cloudos.io"]
+    resources: ["arkfunctions"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ark-plugins-manager
+  namespace: ark-plugins
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ark-plugins-manager
+subjects:
+  - kind: ServiceAccount
+    name: ark-control-plane
+    namespace: ark-system

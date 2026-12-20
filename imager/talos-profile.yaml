@@ -17,6 +17,7 @@ customization:
       - siderolabs/util-linux-tools
       - siderolabs/intel-ucode
       - siderolabs/amd-ucode
+      - siderolabs/kata-containers
 input:
   kernel:
     modules:
@@ -47,6 +48,7 @@ customization:
       - siderolabs/util-linux-tools
       - siderolabs/intel-ucode
       - siderolabs/amd-ucode
+      - siderolabs/kata-containers
 input:
   kernel:
     modules:
@@ -80,6 +82,7 @@ customization:
       - siderolabs/util-linux-tools
       - siderolabs/intel-ucode
       - siderolabs/amd-ucode
+      - siderolabs/kata-containers
 input:
   kernel:
     modules:

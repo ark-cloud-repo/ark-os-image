@@ -12,3 +12,4 @@ customization:
       - siderolabs/util-linux-tools
       - siderolabs/intel-ucode
       - siderolabs/amd-ucode
+      - siderolabs/kata-containers

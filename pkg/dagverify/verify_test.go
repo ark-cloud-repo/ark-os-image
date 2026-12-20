@@ -19,8 +19,8 @@ import (
 	"time"
 )
 
-const pinnedControlPlaneImage = "ghcr.io/ark-cloud-repo/ark-control-plane:v0.4.6@sha256:fdaee462d0c5b7c6165892a8cb223fdc2ed0d37a48683cb3256e8da604e68c0f"
-const pinnedWebConsoleImage = "ghcr.io/ark-cloud-repo/ark-web-console:v0.4.0@sha256:8514b0f473d2b817d858648c639c023516c739d83a15259e1630621d9d907b30"
+const pinnedControlPlaneImage = "ghcr.io/ark-cloud-repo/ark-control-plane:v0.5.0@sha256:2eeedc5b86281a243ebaf73dd2339ced702160d08e5d67bd94a49a7db72fdbfa"
+const pinnedWebConsoleImage = "ghcr.io/ark-cloud-repo/ark-web-console:v0.5.0@sha256:92fcb12cda39186767371630add68efe14f5a37bbf3c22a34d41ab6267b5b21c"
 
 func TestAllYAMLValid(t *testing.T) {
 	wd, err := os.Getwd()
@@ -450,7 +450,12 @@ func TestBootstrapDAGNegativeMutationsFail(t *testing.T) {
 				if dsIdx < 0 {
 					t.Fatalf("expected DaemonSet/ark-disk-probe in ark-core.yaml")
 				}
-				mutated = mutated[:dsIdx]
+				nextDoc := strings.Index(mutated[dsIdx+4:], "\n---\n")
+				if nextDoc >= 0 {
+					mutated = mutated[:dsIdx] + mutated[dsIdx+4+nextDoc:]
+				} else {
+					mutated = mutated[:dsIdx]
+				}
 			}
 			if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
 				t.Fatalf("WriteFile: %v", err)
@@ -767,8 +772,8 @@ func TestV032FluxWebhookReceiverAndRBACContracts(t *testing.T) {
 		}
 		mutated := strings.Replace(
 			string(raw),
-			`    resourceNames: ["ark-tenants", "ark-storage-infra", "ark-storage-clusters"]`,
-			`    resourceNames: ["ark-tenants", "ark-storage-infra", "ark-storage-clusters", "ark-static-infra"]`,
+			`    resourceNames: ["ark-tenants", "ark-storage-infra", "ark-storage-clusters", "ark-plugins"]`,
+			`    resourceNames: ["ark-tenants", "ark-storage-infra", "ark-storage-clusters", "ark-plugins", "ark-static-infra"]`,
 			1,
 		)
 		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {

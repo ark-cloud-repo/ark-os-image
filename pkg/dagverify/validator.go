@@ -290,6 +290,7 @@ func validateImagerProfiles(repoRoot string) error {
 		"siderolabs/util-linux-tools",
 		"siderolabs/intel-ucode",
 		"siderolabs/amd-ucode",
+		"siderolabs/kata-containers",
 	}
 	reqMods := []string{"openvswitch", "vfio-pci", "vhost_net", "kvm", "nbd"}
 
@@ -336,6 +337,19 @@ func validateImagerProfiles(repoRoot string) error {
 			return fmt.Errorf("imager/talos-profile.yaml: missing output target %s", target)
 		}
 	}
+	schematicDocs, err := ParseYAMLDocuments(filepath.Join(repoRoot, "imager", "schematic.yaml"))
+	if err != nil {
+		return err
+	}
+	if len(schematicDocs) == 0 {
+		return fmt.Errorf("imager/schematic.yaml: empty document")
+	}
+	schemExts := stringSetFromSlice(nestedSlice(schematicDocs[0], "customization", "systemExtensions", "officialExtensions"))
+	for _, e := range reqExts {
+		if !schemExts[e] {
+			return fmt.Errorf("imager/schematic.yaml: missing extension %s", e)
+		}
+	}
 	return nil
 }
 
@@ -370,6 +384,7 @@ func ValidateBootstrapDAG(repoRoot string) error {
 	kustomizationsByKey := make(map[string]map[string]any)
 	receivers := make(map[string]map[string]any)
 	gitRepos := make(map[string]map[string]any)
+	helmRepos := make(map[string]map[string]any)
 	fluxRoles := make(map[string]map[string]any)
 	fluxRoleBindings := make(map[string]map[string]any)
 	namespacedRoles := make(map[string]map[string]any)
@@ -481,6 +496,8 @@ func ValidateBootstrapDAG(repoRoot string) error {
 				receivers[name] = doc
 			case kind == "GitRepository" && strings.HasPrefix(apiVer, "source.toolkit.fluxcd.io/"):
 				gitRepos[name] = doc
+			case kind == "HelmRepository" && strings.HasPrefix(apiVer, "source.toolkit.fluxcd.io/"):
+				helmRepos[kustomizationKey(ns, name)] = doc
 			case kind == "KubeVirt" && strings.HasPrefix(apiVer, "kubevirt.io/"):
 				kubevirtDoc = doc
 			}
@@ -592,6 +609,9 @@ func ValidateBootstrapDAG(repoRoot string) error {
 	if err := validateFluxKustomizationReaderRBAC(fluxRoles["ark-flux-kustomization-reader"], fluxRoleBindings["ark-flux-kustomization-reader"]); err != nil {
 		return err
 	}
+	if err := validatePluginHarnessContracts(namespaces, helmRepos, kustomizations, namespacedRoles, namespacedRoleBindings); err != nil {
+		return err
+	}
 	if err := validateArkImagesManifest(repoRoot); err != nil {
 		return err
 	}
@@ -668,11 +688,15 @@ func ValidateBootstrapDAG(repoRoot string) error {
 	if rxNamespace != "flux-system" {
 		return fmt.Errorf("ark-tenant-webhook namespace = %q, want flux-system", rxNamespace)
 	}
-	rxResources := nestedSlice(rx, "spec", "resources")
-	if len(rxResources) != 4 {
-		return fmt.Errorf("ark-tenant-webhook must target GitRepository/ark-state-git and Kustomizations ark-tenants, ark-storage-infra, ark-storage-clusters, got %d resources", len(rxResources))
+	rxAnns := nestedMap(rx, "metadata", "annotations")
+	if scope, _ := rxAnns["ark.cloudos.io/path-scope"].(string); !strings.Contains(scope, "plugins/") {
+		return fmt.Errorf("ark-tenant-webhook path-scope = %q, must include plugins/", scope)
 	}
-	var hasRepoTarget, hasTenantsTarget, hasStorageInfraTarget, hasStorageClustersTarget bool
+	rxResources := nestedSlice(rx, "spec", "resources")
+	if len(rxResources) != 5 {
+		return fmt.Errorf("ark-tenant-webhook must target GitRepository/ark-state-git and Kustomizations ark-tenants, ark-storage-infra, ark-storage-clusters, ark-plugins, got %d resources", len(rxResources))
+	}
+	var hasRepoTarget, hasTenantsTarget, hasStorageInfraTarget, hasStorageClustersTarget, hasPluginsTarget bool
 	for _, raw := range rxResources {
 		targetMap, ok := raw.(map[string]any)
 		if !ok {
@@ -706,12 +730,17 @@ func ValidateBootstrapDAG(repoRoot string) error {
 				return fmt.Errorf("ark-tenant-webhook duplicate target Kustomization/ark-storage-clusters")
 			}
 			hasStorageClustersTarget = true
+		case targetAPI == "kustomize.toolkit.fluxcd.io/v1" && targetKind == "Kustomization" && targetName == "ark-plugins" && targetNS == "flux-system":
+			if hasPluginsTarget {
+				return fmt.Errorf("ark-tenant-webhook duplicate target Kustomization/ark-plugins")
+			}
+			hasPluginsTarget = true
 		default:
 			return fmt.Errorf("ark-tenant-webhook unexpected target apiVersion=%q kind=%q name=%q namespace=%q", targetAPI, targetKind, targetName, targetNS)
 		}
 	}
-	if !hasRepoTarget || !hasTenantsTarget || !hasStorageInfraTarget || !hasStorageClustersTarget {
-		return fmt.Errorf("ark-tenant-webhook must target GitRepository/ark-state-git and Kustomizations ark-tenants, ark-storage-infra, ark-storage-clusters")
+	if !hasRepoTarget || !hasTenantsTarget || !hasStorageInfraTarget || !hasStorageClustersTarget || !hasPluginsTarget {
+		return fmt.Errorf("ark-tenant-webhook must target GitRepository/ark-state-git and Kustomizations ark-tenants, ark-storage-infra, ark-storage-clusters, ark-plugins")
 	}
 
 	if err := validateStateTemplate(repoRoot); err != nil {
@@ -1382,7 +1411,7 @@ func validateFluxKustomizationReaderRBAC(roleDoc, bindingDoc map[string]any) err
 				return fmt.Errorf("Role flux-system/ark-flux-kustomization-reader duplicate kustomizations read rule")
 			}
 			hasKustomizationRead = true
-		case stringSetExact(groups, "kustomize.toolkit.fluxcd.io") && stringSetExact(resources, "kustomizations") && stringSetExact(names, "ark-tenants", "ark-storage-infra", "ark-storage-clusters") && stringSetExact(verbs, "patch"):
+		case stringSetExact(groups, "kustomize.toolkit.fluxcd.io") && stringSetExact(resources, "kustomizations") && stringSetExact(names, "ark-tenants", "ark-storage-infra", "ark-storage-clusters", "ark-plugins") && stringSetExact(verbs, "patch"):
 			if hasKustomizationPatch {
 				return fmt.Errorf("Role flux-system/ark-flux-kustomization-reader duplicate kustomizations patch rule")
 			}
