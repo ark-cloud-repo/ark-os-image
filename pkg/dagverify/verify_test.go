@@ -450,7 +450,12 @@ func TestBootstrapDAGNegativeMutationsFail(t *testing.T) {
 				if dsIdx < 0 {
 					t.Fatalf("expected DaemonSet/ark-disk-probe in ark-core.yaml")
 				}
-				mutated = mutated[:dsIdx]
+				nextDoc := strings.Index(mutated[dsIdx+4:], "\n---\n")
+				if nextDoc >= 0 {
+					mutated = mutated[:dsIdx] + mutated[dsIdx+4+nextDoc:]
+				} else {
+					mutated = mutated[:dsIdx]
+				}
 			}
 			if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
 				t.Fatalf("WriteFile: %v", err)
@@ -767,8 +772,8 @@ func TestV032FluxWebhookReceiverAndRBACContracts(t *testing.T) {
 		}
 		mutated := strings.Replace(
 			string(raw),
-			`    resourceNames: ["ark-tenants", "ark-storage-infra", "ark-storage-clusters"]`,
-			`    resourceNames: ["ark-tenants", "ark-storage-infra", "ark-storage-clusters", "ark-static-infra"]`,
+			`    resourceNames: ["ark-tenants", "ark-storage-infra", "ark-storage-clusters", "ark-plugins"]`,
+			`    resourceNames: ["ark-tenants", "ark-storage-infra", "ark-storage-clusters", "ark-plugins", "ark-static-infra"]`,
 			1,
 		)
 		if err := os.WriteFile(target, []byte(mutated), 0o644); err != nil {
