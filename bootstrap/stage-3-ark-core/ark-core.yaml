@@ -143,7 +143,7 @@ spec:
         node-role.cloudos.io/controller: "true"
       initContainers:
         - name: tls-legacy-migrate
-          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.5.0@sha256:2eeedc5b86281a243ebaf73dd2339ced702160d08e5d67bd94a49a7db72fdbfa
+          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.5.1@sha256:87ae7bd833eec6a6879be191bd371a055e1c0814ef58b64ce50d64e1808f53c2
           securityContext:
             runAsUser: 0
             runAsGroup: 0
@@ -172,7 +172,7 @@ spec:
             - name: tls-ca
               mountPath: /var/lib/ark-tls-ca
         - name: tls-sync
-          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.5.0@sha256:2eeedc5b86281a243ebaf73dd2339ced702160d08e5d67bd94a49a7db72fdbfa
+          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.5.1@sha256:87ae7bd833eec6a6879be191bd371a055e1c0814ef58b64ce50d64e1808f53c2
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
@@ -209,7 +209,7 @@ spec:
               mountPath: /etc/ark/tls-vol
       containers:
         - name: ark-control-plane
-          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.5.0@sha256:2eeedc5b86281a243ebaf73dd2339ced702160d08e5d67bd94a49a7db72fdbfa
+          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.5.1@sha256:87ae7bd833eec6a6879be191bd371a055e1c0814ef58b64ce50d64e1808f53c2
           securityContext:
             runAsNonRoot: true
             runAsUser: 65532
@@ -335,7 +335,7 @@ spec:
         node-role.cloudos.io/controller: "true"
       containers:
         - name: ark-web-console
-          image: ghcr.io/ark-cloud-repo/ark-web-console:v0.5.0@sha256:92fcb12cda39186767371630add68efe14f5a37bbf3c22a34d41ab6267b5b21c
+          image: ghcr.io/ark-cloud-repo/ark-web-console:v0.5.1@sha256:3598fc65e63745c28c3eae1515269a43699d9cbe32cba942c924e0634c5bd1ee
           securityContext:
             readOnlyRootFilesystem: true
             runAsNonRoot: true
@@ -730,7 +730,7 @@ spec:
           effect: NoSchedule
       containers:
         - name: ark-disk-probe
-          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.5.0@sha256:2eeedc5b86281a243ebaf73dd2339ced702160d08e5d67bd94a49a7db72fdbfa
+          image: ghcr.io/ark-cloud-repo/ark-control-plane:v0.5.1@sha256:87ae7bd833eec6a6879be191bd371a055e1c0814ef58b64ce50d64e1808f53c2
           command: ["/ark-disk-probe"]
           securityContext:
             runAsNonRoot: true

@@ -19,8 +19,8 @@ import (
 	"time"
 )
 
-const pinnedControlPlaneImage = "ghcr.io/ark-cloud-repo/ark-control-plane:v0.5.0@sha256:2eeedc5b86281a243ebaf73dd2339ced702160d08e5d67bd94a49a7db72fdbfa"
-const pinnedWebConsoleImage = "ghcr.io/ark-cloud-repo/ark-web-console:v0.5.0@sha256:92fcb12cda39186767371630add68efe14f5a37bbf3c22a34d41ab6267b5b21c"
+const pinnedControlPlaneImage = "ghcr.io/ark-cloud-repo/ark-control-plane:v0.5.1@sha256:87ae7bd833eec6a6879be191bd371a055e1c0814ef58b64ce50d64e1808f53c2"
+const pinnedWebConsoleImage = "ghcr.io/ark-cloud-repo/ark-web-console:v0.5.1@sha256:3598fc65e63745c28c3eae1515269a43699d9cbe32cba942c924e0634c5bd1ee"
 
 func TestAllYAMLValid(t *testing.T) {
 	wd, err := os.Getwd()
